@@ -1,6 +1,6 @@
 # RGAA Audit Viewer
 
-[`viewer/index.html`](../viewer/index.html) is a single-file, browser-based viewer for the audit reports of this repository. You can browse findings by criterion or by page, filter them, track which entries are fixed, and copy ready-to-use prompts for a coding agent.
+[`viewer/index.html`](../viewer/index.html) is a single-file, browser-based viewer for the audit reports of this repository. You can browse findings by criterion or by page, filter them, track which entries are fixed, copy ready-to-use prompts for a coding agent, settle results site-wide and generate the accessibility statement.
 
 [RGAA](https://accessibilite.numerique.gouv.fr/) (Référentiel général d'amélioration de l'accessibilité) is the French accessibility reference framework. It has 106 criteria in 13 topics and is based on WCAG.
 
@@ -10,10 +10,12 @@
 - **Filters**: status, done state, topic, detection method, scope (the number of audited pages where a criterion fails) and pages, plus a full-text search. The count next to each filter value updates as the other filters change.
 - **Fix tracking**: mark non-compliant and to-verify entries as done, one at a time or for a whole criterion on all pages in one click, with undo. A progress meter shows how much is done.
 - **Agent prompts**: copy a Markdown prompt to fix a single entry, or every open entry of a criterion. The prompt includes the audit data, your project context and step-by-step instructions.
+- **Site decisions**: settle a criterion for the whole site (compliant, non-compliant or not applicable), replacing the agent's to-verify and non-compliant results on every page.
+- **Accessibility statement**: generate the accessibility statement in Markdown, in French or English, after the official template, from the audit and the site decisions.
 - **Readable details**: faulty code is shown one tag per line with syntax colouring. Copy buttons are provided for selectors, faulty code and the expected correction, and links lead to the audited page and the official criterion.
 - **Pages not audited**: pages that could not be audited (HTTP error, timeout) are listed in the header and keep a group of their own in *By page*.
 - **Comfort**: keyboard shortcuts, light and dark themes, and a layout that works from desktop down to mobile widths.
-- **Local only**: the report is read in the browser and nothing is uploaded. The last report and your progress are kept in `localStorage`.
+- **Local only**: the report is read in the browser and nothing is uploaded. The last report, your progress, the site decisions and the statement form are kept in `localStorage`.
 
 ## Quick start
 
@@ -95,7 +97,7 @@ The viewer reads the reports described in [audit-format.md](audit-format.md). It
 | `criteria[].faulty_code`               | no                     | Captured code, usually an HTML fragment; `…` or `...` marks truncated parts                                   |
 | `criteria[].expected_correction`       | no                     | Recommended fix                                                                                               |
 
-Only `non_compliant` and `to_verify` entries can be marked as done and get agent prompts. The viewer also accepts unknown statuses: they are displayed as is but cannot be marked. A number listed twice on the same page keeps its first result. Other properties, such as `http_status`, are ignored.
+Only `non_compliant` and `to_verify` entries can be marked as done, get agent prompts and take a [site decision](#site-decisions). The viewer also accepts unknown statuses: they are displayed as is but cannot be marked, and they block the [accessibility statement](#accessibility-statement) like to-verify entries. A number listed twice on the same page keeps its first result. Other properties, such as `http_status`, are ignored.
 
 ## Using the viewer
 
@@ -105,14 +107,14 @@ The header shows the framework, the audit date, the number of pages (with the nu
 
 ### Views
 
-- **By criterion** (the default): one group per criterion, in RGAA order. The group header shows the criterion number, title and topic, the number of entries shown with their statuses, and the scope (for example, *scope 22/22 pages*). It also has the all-pages controls described below and a link to the official criterion page.
+- **By criterion** (the default): one group per criterion, in RGAA order. The group header shows the criterion number, title and topic, the number of entries shown with their statuses, and the scope (for example, *scope 22/22 pages*). It also has the site decision and the all-pages controls described below, and a link to the official criterion page.
 - **By page**: one group per page, in the order of the file. The group header shows the path, the counts, the done progress for the entries shown, and a link to the page. A page that could not be audited keeps a group without entries, whose header gives the reason.
 
 **Collapse all**, **Rows** and **Expand all** switch between group headers only, groups with one-line entries (the default), and every entry expanded.
 
 ### Filters
 
-Filters are in the left column; below 768 px they move to a drawer opened with the **Filters** button. Values within a filter are combined with OR, and different filters are combined with AND.
+Filters are in the left column; below 768 px they move to a drawer opened with the **Filters** button. Values within a filter are combined with OR, and different filters are combined with AND. Status and scope use the status after [site decisions](#site-decisions).
 
 | Filter     | Values                                                                                                                                                                                         | Default                   |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
@@ -132,6 +134,50 @@ Search matches are highlighted. When the match is outside the visible excerpt, t
 - In *By criterion*, the checkbox of a group header acts on **every** non-compliant and to-verify entry of that criterion, on all pages, whatever the filters. It can be unticked, partially ticked or ticked; the label next to it (*All pages: 4/22 done*) counts all pages. The same action is available in an entry's details (**Mark 3.2 done on all pages**).
 - A grouped action shows an **Undo** notification for 8 seconds; the countdown pauses while the notification is hovered or focused. Undo restores the exact previous state, including entries that were ticked individually.
 - The list order does not change under your cursor. Done entries move to the end of their group, and fully done groups to the end of the list, at the next refresh (a filter or view change, or a reload).
+
+### Site decisions
+
+A site decision settles one criterion for the whole site, typically after a human check of the entries left to verify. The [accessibility statement](#accessibility-statement) needs one for every criterion with a to-verify entry.
+
+- Every criterion with a non-compliant or to-verify entry has a **Site decision** select in its group header (*By criterion*) and in the details of each of these entries (both views): *Agent results* (no decision, the default), *Compliant*, *Non-compliant* or *Not applicable*. Both selects set the same decision.
+- A decision replaces the status of every non-compliant and to-verify entry of the criterion, on all pages. Compliant and not applicable entries keep the agent's status. *Agent results* removes the decision.
+- The decided status is used everywhere: badges, status filter, counts, scope, done checkboxes and prompts. An entry decided compliant or not applicable loses its done checkbox and its prompts; an entry decided non-compliant gets fix prompts, which mention the agent's result. The details show it too (*Agent result* To verify, replaced by the site decision).
+- Like a done mark, a decision updates badges, counts and checkboxes at once, but the entries shown and their order only change at the next refresh. There is no Undo notification: choose the previous value again.
+- The done marks of entries that stop being markable are kept, and come back when the decision is removed.
+- Decisions are stored per report, like done marks (see [Storage and privacy](#storage-and-privacy)).
+
+### Accessibility statement
+
+**Accessibility statement** (header) opens a dialog that writes the accessibility statement in Markdown, after the [official template](https://accessibilite.numerique.gouv.fr/ressources/modele-de-declaration/) of the French administration, in French or in English. There is no official English template: the English statement is a literal translation of the French one, which keeps the French legal names (loi n°2005-102, référentiel général d’amélioration de l’accessibilité, Défenseur des droits) and the postal address.
+
+The statement reflects the audit and the site decisions; done marks are ignored. It cannot be generated while a criterion still has a to-verify (or unknown) entry on an audited page: the dialog lists these criteria, and the preview, **Copy** and **Download .md** stay disabled until each has a site decision. It cannot be generated either when no criterion is compliant or non-compliant. Pages that could not be audited are left out of the page list and of the rates; the dialog lists them in a warning.
+
+| Value                            | Rule                                                                                                                                               |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Status of a criterion for the site | Non-compliant when non-compliant on at least one audited page; compliant when compliant on at least one and non-compliant on none; not applicable otherwise |
+| Conformity rate                  | Compliant criteria ÷ (compliant + non-compliant criteria), site-wide                                                                                  |
+| Average rate (*taux moyen*)      | Mean, over the audited pages with at least one compliant or non-compliant criterion, of the same ratio on each page                                |
+| Rounding                         | Both rates are rounded down to two decimals, so that a site below 100 % never shows 100 %                                                           |
+| Level                            | *totalement* (fully) at 100 %, *partiellement* (partially) from 50 %, *non* below 50 %, from the exact rate                                         |
+| RGAA version                     | The version of `reference_framework` (`4.1.2`)                                                                                                     |
+| Non-conformities                 | Each failing criterion, grouped by topic: the official French wording of the criterion (French statement) or the report's short title (English), then the full URL of every audited page where it fails |
+| Pages checked                    | The audited URLs, exactly as in the report                                                                                                         |
+
+The form completes what the audit does not contain:
+
+- **Language**: *Français* or *English*.
+- **Organisation and site**: organisation name, site name and site URL. The site URL starts empty, so that a pre-production host never reaches a published statement.
+- **Strategy** (optional): the multi-year scheme, the actions carried out and the action plan, each with a period and a URL. A line without URL is left out, and the section with it when all three are empty.
+- **Audit**: the entity that carried out the audit, and an optional audit grid URL.
+- **Non-accessible content** (optional): exemptions for disproportionate burden and content not subject to the accessibility obligation.
+- **Preparation of the statement**: statement date (today by default), optional update date, technologies, test environment (prefilled with `Chromium <version>` from the report) and tools (prefilled with `Playwright MCP <version>` and `Claude Code`).
+- **Feedback and contact**: contact form URL, and the entity responsible for the online service with its contact details.
+
+Multi-line fields give one list item per line; a leading `-`, `*` or `+` is removed. An empty required field comes out as the template's placeholder, such as `[Nom de l’entité]`; empty optional parts are left out. The *Non-accessible content* section is left out when there is nothing to list, and at 100 % the conformity sentence drops *en raison des non-conformités et des dérogations énumérées ci-dessous*. URLs become Markdown autolinks.
+
+The preview shows the raw Markdown and updates as you type. **Copy** puts it in the clipboard; **Download .md** saves it as `declaration-accessibilite_<host>_<date>.md` or `accessibility-statement_<host>_<date>.md`, with the host of the site URL (else of the first audited page) and the statement date.
+
+The form is saved as you type, per audited sites: another audit of the same sites starts from it. The statement date is stored only when it is not today's date, and the prefilled fields only once changed, so they follow the report loaded.
 
 ### Entry details
 
@@ -255,6 +301,8 @@ The theme follows the operating system setting until you use the theme button in
   | ----------------------------------- | --------------------------------------------------------------------------------------------------------------- |
   | `rgaaViewer:v1:audit`               | The last loaded report and its file name, gzip-compressed and base64-encoded (a fraction of the JSON size)      |
   | `rgaaViewer:v1:progress:<reportId>` | The done entries of the reports of one date and set of sites, as `page URL\|page audit timestamp\|number` keys |
+  | `rgaaViewer:v1:decisions:<reportId>` | The site decisions of the reports of one date and set of sites, as `{ "criterion number": "status" }`       |
+  | `rgaaViewer:v1:statement:<siteId>`  | The accessibility statement form of one set of audited sites                                                    |
   | `rgaaViewer:v1:theme`               | `light` or `dark`, once chosen manually                                                                         |
   | `rgaaViewer:v1:promptContext`       | The project context used in prompts                                                                             |
 
@@ -274,11 +322,12 @@ The viewer is a single HTML file with no build step:
   2. gzip and base64 helpers for the memorized report;
   3. accent- and case-insensitive search with offset mapping, used for highlighting;
   4. a tolerant tokenizer and renderer for faulty code;
-  5. `parseAudit`, which normalizes the JSON into a model kept outside Alpine's reactivity;
-  6. the prompt builders, `buildEntryPrompt` and `buildCriterionPrompt`, exposed with the other pure functions on `window.RgaaViewer` for the tests;
-  7. the Alpine component `app`: filters, `refresh` (builds the ordered list snapshot), `recount` (facet counts and progress), done state, undo, rendering helpers and keyboard handling.
+  5. `parseAudit`, which normalizes the JSON into a model kept outside Alpine's reactivity, and `applyDecisions`, which sets the status of each entry from the agent's status and the site decisions;
+  6. the prompt builders, `buildEntryPrompt` and `buildCriterionPrompt`;
+  7. the accessibility statement: `RGAA_FR` (official French wording of the topics and criteria), the fixed text of the template in both languages, `computeConformity` (site-level statuses, rates, level, blockers) and `buildStatement`; these and the other pure functions are exposed on `window.RgaaViewer` for the tests;
+  8. the Alpine component `app`: filters, `refresh` (builds the ordered list snapshot), `recount` (facet counts and progress), done state, site decisions, undo, the statement dialog, rendering helpers and keyboard handling.
 
-[`viewer/viewer.test.mjs`](../viewer/viewer.test.mjs) runs that inline script in a Node.js VM and tests `parseAudit` and the prompt builders against reports built by the merge script (`npm test`).
+[`viewer/viewer.test.mjs`](../viewer/viewer.test.mjs) runs that inline script in a Node.js VM and tests `parseAudit`, the site decisions, the prompt builders and the statement against reports built by the merge script (`npm test`). It also checks that `RGAA_FR` covers the criteria of `docs/rgaa-criteria.json`.
 
 Performance notes:
 
@@ -290,7 +339,8 @@ To use the viewer offline, download the two library files, put them next to the 
 
 ## Limitations
 
-- Done states cannot be exported or imported; they live in one browser.
+- Done states, site decisions and statement forms cannot be exported or imported; they live in one browser.
+- A site decision applies to the whole site: a criterion cannot be decided page by page.
 - Only the last loaded report is memorized. The done states of other reports are kept and come back when their file is loaded again.
 - The faulty-code formatter splits tags onto separate lines and colours them. It does not re-indent or validate HTML.
 - The input format carries no WCAG level, so there is no A / AA filter.

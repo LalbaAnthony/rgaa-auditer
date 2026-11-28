@@ -12,7 +12,10 @@ const html = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'index.h
 const main = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('function parseAudit'));
 const window = {};
 runInNewContext(main, { window, URL, document: { addEventListener() { } } });
-const { parseAudit, buildEntryPrompt, buildCriterionPrompt } = window.RgaaViewer;
+const {
+    parseAudit, applyDecisions, buildEntryPrompt, buildCriterionPrompt,
+    computeConformity, statementForm, statementFileName, buildStatement, RGAA_FR,
+} = window.RgaaViewer;
 
 // Values created in the VM context have their own prototypes: compare plain copies.
 const plain = v => JSON.parse(JSON.stringify(v));
@@ -98,5 +101,159 @@ describe('agent prompts', () => {
         const partial = buildCriterionPrompt(A, 0, { [contactKey]: true }, '');
         assert.match(partial, /1 entry already marked as done in the audit viewer is left out\./);
         assert.equal(buildCriterionPrompt(A, 0, Object.fromEntries(A.critMarkable[0].map(k => [k, true])), ''), null);
+    });
+
+    test('a decided entry keeps its agent result in the prompt', () => {
+        const A = parseAudit(report([HOME]));
+        const tv = A.entries.find(e => e.agentStatus === 'to_verify');
+        applyDecisions(A, { [tv.number]: 'non_compliant' });
+        const prompt = buildEntryPrompt(A, tv, '');
+        assert.match(prompt, /^# Fix RGAA criterion /);
+        assert.match(prompt, /- Status: Non-compliant \(site decision of the reviewer; agent result: to verify\); detection method: manual required/);
+    });
+});
+
+const MANUAL = catalog.criteria.filter(c => c.method === 'manual_required').map(c => c.number);
+const decideAll = status => Object.fromEntries(MANUAL.map(n => [n, status]));
+const TODAY = '2026-11-28';
+
+describe('site decisions', () => {
+    test('replace the non-compliant and to-verify entries of the criterion on every page, and nothing else', () => {
+        const A = parseAudit(report([HOME, MISSING, CONTACT]));
+        assert.equal(A.critDecidable[0], true);
+        assert.equal(A.critDecidable[1], false);
+        applyDecisions(A, { '1.1': 'compliant', '1.2': 'non_compliant', [MANUAL[0]]: 'not_applicable', '9.9': 'compliant', '2.1': 'bogus' });
+        const byNum = n => A.entries.filter(e => e.number === n);
+        assert.deepEqual(plain(byNum('1.1').map(e => [e.agentStatus, e.status, e.decision, e.markable])), [['non_compliant', 'compliant', 'compliant', false], ['non_compliant', 'compliant', 'compliant', false]]);
+        // 1.2 is compliant for the agent: a decision does not touch it
+        assert.deepEqual(plain(byNum('1.2').map(e => e.status)), ['compliant', 'compliant']);
+        assert.deepEqual(plain(byNum(MANUAL[0]).map(e => e.status)), ['not_applicable', 'not_applicable']);
+        assert.equal(A.critMarkable[0].length, 0);
+        assert.equal(A.scope[0], 0);
+        applyDecisions(A, {});
+        assert.deepEqual(plain(byNum('1.1').map(e => e.status)), ['non_compliant', 'non_compliant']);
+        assert.equal(A.scope[0], 2);
+    });
+});
+
+describe('conformity', () => {
+    test('is not ready while a criterion is left to verify', () => {
+        const A = parseAudit(report([HOME, MISSING, CONTACT]));
+        const K = computeConformity(A);
+        assert.equal(K.ready, false);
+        assert.deepEqual(plain(K.undecided.map(ci => A.criteria[ci].number)), MANUAL);
+        assert.deepEqual(plain(K.notAudited), [1]);
+        assert.equal(buildStatement(A, statementForm(A, null, TODAY), TODAY), null);
+    });
+
+    test('counts a criterion failing on one page as failing for the site, and rounds the rates down', () => {
+        const A = parseAudit(report([HOME, MISSING, CONTACT]));
+        applyDecisions(A, decideAll('compliant'));
+        const K = computeConformity(A);
+        assert.equal(K.ready, true);
+        assert.equal(K.compliant, 105);
+        assert.equal(K.nonCompliant, 1);
+        assert.equal(K.rate, 9905); // 105 / 106 = 99.0566…%
+        assert.equal(K.average, 9905);
+        assert.equal(K.level, 'partial');
+        assert.deepEqual(plain(K.failing), [{ ci: 0, pages: [0, 2] }]);
+    });
+
+    test('computes the average over the pages and the level from the exact rate', () => {
+        const HALF = auditedPage('https://www.example.com/half', '2026-10-09T10:45:00Z');
+        // 53 of the automated / judgment criteria fail on this page only
+        const failing = catalog.criteria.filter(c => c.method !== 'manual_required').slice(1, 54).map(c => c.number);
+        HALF.criteria.forEach(c => { if (failing.includes(c.number)) c.status = 'non_compliant'; });
+        const A = parseAudit(report([HOME, HALF]));
+        applyDecisions(A, decideAll('not_applicable'));
+        const K = computeConformity(A);
+        const applicable = 106 - MANUAL.length;
+        assert.equal(K.nonCompliant, 54);
+        assert.equal(K.compliant, applicable - 54);
+        assert.equal(K.rate, Math.floor(((applicable - 54) * 10000) / applicable));
+        assert.equal(K.level, (applicable - 54) * 2 >= applicable ? 'partial' : 'none');
+        const home = (applicable - 1) / applicable, half = (applicable - 54) / applicable;
+        assert.equal(K.average, Math.floor(((home + half) / 2) * 10000 + 1e-7));
+    });
+
+    test('is fully compliant only at 100 %', () => {
+        const A = parseAudit(report([HOME]));
+        applyDecisions(A, { ...decideAll('compliant'), '1.1': 'compliant' });
+        const K = computeConformity(A);
+        assert.equal(K.rate, 10000);
+        assert.equal(K.level, 'full');
+    });
+});
+
+describe('accessibility statement', () => {
+    const ready = pages => {
+        const A = parseAudit(report(pages));
+        applyDecisions(A, decideAll('compliant'));
+        return A;
+    };
+
+    test('covers every criterion of the catalog with its official French wording', () => {
+        assert.deepEqual(Object.keys(RGAA_FR.criteria), catalog.criteria.map(c => c.number));
+        assert.equal(Object.keys(RGAA_FR.topics).length, new Set(catalog.criteria.map(c => c.topic)).size);
+        assert.equal(RGAA_FR.criteria['1.1'], 'Chaque image porteuse d’information a-t-elle une alternative textuelle ?');
+    });
+
+    test('the form starts from the stored values, else from the report and today', () => {
+        const A = parseAudit(report([HOME]));
+        const fresh = statementForm(A, null, TODAY);
+        assert.equal(fresh.lang, 'fr');
+        assert.equal(fresh.date, TODAY);
+        assert.equal(fresh.siteUrl, '');
+        assert.equal(fresh.testEnv, 'Chromium 155.0.8059.12');
+        assert.equal(fresh.tools, 'Playwright MCP 0.0.83\nClaude Code');
+        const stored = statementForm(A, { lang: 'en', date: '', testEnv: '', entity: 'Commune' }, TODAY);
+        assert.deepEqual([stored.lang, stored.date, stored.testEnv, stored.entity], ['en', TODAY, '', 'Commune']);
+    });
+
+    test('French: fills the template, lists the failures by topic with their pages, leaves out empty parts', () => {
+        const A = ready([HOME, MISSING, CONTACT]);
+        const md = buildStatement(A, statementForm(A, { planUrl: 'https://www.example.com/plan', planPeriod: '2025-2027' }, TODAY), TODAY);
+        assert.match(md, /^# Déclaration d’accessibilité\n\n\[Nom de l’entité\] s’engage à rendre ses sites internet, intranet, extranet et ses progiciels accessibles conformément à l’article 47 de la loi n°2005-102 du 11 février 2005\.\n/);
+        assert.match(md, /\n- Schéma pluriannuel de mise en accessibilité 2025-2027 <https:\/\/www\.example\.com\/plan>\.\n/);
+        assert.match(md, /\nCette déclaration d’accessibilité s’applique à \[www\.nomdusite\.gouv\.fr\]\.\n/);
+        assert.match(md, /\n\[Nom du site \(url du site\)\] est \*\*partiellement\*\* conforme avec le référentiel général d’amélioration de l’accessibilité \(RGAA\), version 4\.1\.2 en raison des non-conformités et des dérogations énumérées ci-dessous\.\n/);
+        assert.match(md, /\n- 99,05% des critères du RGAA version 4\.1\.2 sont respectés ;\n- Le taux moyen de conformité du site s’élève à 99,05%\.\n/);
+        assert.match(md, /\n### Non-conformités\n\n#### Images\n\n- Critère 1\.1 : Chaque image porteuse d’information a-t-elle une alternative textuelle \?\n {2}- <https:\/\/www\.example\.com\/>\n {2}- <https:\/\/www\.example\.com\/contact>\n/);
+        assert.doesNotMatch(md, /Dérogations|Contenus non soumis/);
+        assert.match(md, /\nCette déclaration a été établie le 28\/11\/2026\.\n\n### Technologies/);
+        assert.match(md, /### Technologies utilisées pour la réalisation du site\n\n- \[à compléter\]\n/);
+        assert.match(md, /### Environnement de test\n\nLes vérifications de restitution de contenus ont été réalisées sur la base de la combinaison fournie par la base de référence du RGAA, avec les versions suivantes :\n\n- Chromium 155\.0\.8059\.12\n/);
+        // pages that could not be audited are left out
+        assert.match(md, /### Pages du site ayant fait l’objet de la vérification de conformité\n\n- <https:\/\/www\.example\.com\/>\n- <https:\/\/www\.example\.com\/contact>\n\n## Retour/);
+        assert.match(md, /\n- Envoyer un message \[url du formulaire en ligne\] ;\n- Contacter \[Nom de l’entité responsable du service en ligne et coordonnées\]\.\n/);
+        assert.match(md, /- Envoyer un courrier par la poste \(gratuit, ne pas mettre de timbre\) :\\\n {2}Défenseur des droits\\\n {2}Libre réponse 71120\\\n {2}75342 Paris CEDEX 07\n$/);
+    });
+
+    test('French at 100 %: no reason clause and no non-accessible content section unless something is listed', () => {
+        const A = parseAudit(report([HOME]));
+        applyDecisions(A, { ...decideAll('compliant'), '1.1': 'compliant' });
+        const form = statementForm(A, { siteName: 'Example', siteUrl: 'https://www.example.gouv.fr', updated: '2026-12-01' }, TODAY);
+        const md = buildStatement(A, form, TODAY);
+        assert.match(md, /\nExample \(<https:\/\/www\.example\.gouv\.fr>\) est \*\*totalement\*\* conforme avec le référentiel général d’amélioration de l’accessibilité \(RGAA\), version 4\.1\.2\.\n/);
+        assert.doesNotMatch(md, /Contenus non accessibles/);
+        assert.match(md, /\nElle a été mise à jour le 01\/12\/2026\.\n/);
+        const withExemption = buildStatement(A, { ...form, exemptions: '- Archives PDF avant 2010\n\n' }, TODAY);
+        assert.match(withExemption, /## Contenus non accessibles\n\n### Dérogations pour charge disproportionnée\n\n- Archives PDF avant 2010\n\n## Établissement/);
+    });
+
+    test('English: literal translation with the report titles', () => {
+        const A = ready([HOME, CONTACT]);
+        const md = buildStatement(A, statementForm(A, { lang: 'en', entity: 'Example', gridUrl: 'https://www.example.com/grid.ods' }, TODAY), TODAY);
+        assert.match(md, /^# Accessibility statement\n\nExample is committed to making its websites/);
+        assert.match(md, /\n\[Site name \(site URL\)\] is \*\*partially compliant\*\* with the référentiel général d’amélioration de l’accessibilité \(RGAA\), version 4\.1\.2, because of the non-conformities and exemptions listed below\.\n/);
+        assert.match(md, /\n- 99\.05% of the criteria of RGAA version 4\.1\.2 are met;\n- The average compliance rate of the site is 99\.05%;\n- Access to the RGAA audit grid <https:\/\/www\.example\.com\/grid\.ods> to download the audit grid\.\n/);
+        assert.match(md, /\n#### Images\n\n- Criterion 1\.1: Informative images have a text alternative\n/);
+        assert.match(md, /\n- Send a letter by post \(free of charge, do not put a stamp\):\\\n {2}Défenseur des droits\\\n/);
+    });
+
+    test('names the file after the language, the published host and the statement date', () => {
+        const A = parseAudit(report([HOME]));
+        assert.equal(statementFileName(A, statementForm(A, null, TODAY)), 'declaration-accessibilite_www.example.com_2026-11-28.md');
+        assert.equal(statementFileName(A, statementForm(A, { lang: 'en', siteUrl: 'www.example.gouv.fr' }, TODAY)), 'accessibility-statement_www.example.gouv.fr_2026-11-28.md');
     });
 });

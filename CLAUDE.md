@@ -21,18 +21,19 @@ Keep these unless the user decides otherwise:
 - The report contract is strict (`scripts/report.mjs`, `docs/audit.schema.json`); the viewer stays tolerant of looser files.
 - `environment` is written once, from the first merged page. The model is not pinned.
 - The viewer is one HTML file without build step; Alpine.js and Tailwind are pinned on jsDelivr.
+- The accessibility statement is built by the viewer only, from the report and the site decisions stored in the browser; done marks never count. Site decisions are per criterion for the whole site and replace only non-compliant and to-verify entries. Generation is blocked while a to-verify entry is left. The French text follows the official template word for word; the English one is a literal translation (there is no official English template).
 
 ## Keep in sync
 
 | When you change                         | Also update                                                                                                                          |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| The criteria (topic, title, method)     | `docs/rgaa-criteria.json`, the grid of `audit-prompt.example.md`, the enumerations of `docs/audit.schema.json`                       |
+| The criteria (topic, title, method)     | `docs/rgaa-criteria.json`, the grid of `audit-prompt.example.md`, the enumerations of `docs/audit.schema.json`, `RGAA_FR` (official French wording) in `viewer/index.html` |
 | The report or page submission format    | `scripts/report.mjs` and its tests, `docs/audit.schema.json`, `docs/audit-format.md`, step 4 of `audit-prompt.example.md`, `parseAudit` in `viewer/index.html` and `viewer/viewer.test.mjs`, `docs/viewer.md` |
 | The loop, its flags or the agent tools  | `audit-loop.ps1`, the run sections of `README.md`, steps 0 and 4 of `audit-prompt.example.md` (run parameters, `ENVIRONMENT_ERROR`, merge command) |
 | The pinned `@playwright/mcp` version    | `audit.mcp.json` and the install command in `README.md`; the browser must be installed again                                         |
 | The viewer                              | `viewer/index.html`, `viewer/viewer.test.mjs`, `docs/viewer.md`                                                                      |
 
-`npm test` fails when the prompt grid or the schema enumerations drift from `docs/rgaa-criteria.json`, and checks the MCP flags, the script and the viewer's reading of merged reports.
+`npm test` fails when the prompt grid, the schema enumerations or `RGAA_FR` drift from `docs/rgaa-criteria.json`, and checks the MCP flags, the script, the viewer's reading of merged reports and the accessibility statement.
 
 ## Rules
 

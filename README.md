@@ -1,6 +1,6 @@
 # RGAA Auditer
 
-Automated [RGAA 4.1.2](https://accessibilite.numerique.gouv.fr/methode/criteres-et-tests/) accessibility audits of a list of web pages. A PowerShell loop starts one headless Claude Code agent per page; each agent drives Chromium through the Playwright MCP server, evaluates the 106 RGAA criteria of its page and merges the result into one shared JSON report. A single-file viewer then lets you review the report, track fixes and copy prompts for a coding agent.
+Automated [RGAA 4.1.2](https://accessibilite.numerique.gouv.fr/methode/criteres-et-tests/) accessibility audits of a list of web pages. A PowerShell loop starts one headless Claude Code agent per page; each agent drives Chromium through the Playwright MCP server, evaluates the 106 RGAA criteria of its page and merges the result into one shared JSON report. A single-file viewer then lets you review the report, track fixes, copy prompts for a coding agent, settle the results left to verify and generate the accessibility statement.
 
 Nothing is fixed on the audited site: the report is the only output.
 
@@ -97,6 +97,8 @@ The agents browse with a headless Chromium and an in-memory profile: no cookie o
 ## Review the results
 
 Open `viewer/index.html` in a Chromium-based browser (double-clicking works) and drop the report on it. See [docs/viewer.md](docs/viewer.md).
+
+To publish an accessibility statement, check the criteria the agents left to verify, record a site decision for each of them in the viewer, then open **Accessibility statement**: it writes the statement in Markdown, in French or English, after the official template. See [docs/viewer.md](docs/viewer.md#accessibility-statement).
 
 To check a report against the contract:
 

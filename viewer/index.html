@@ -150,6 +150,8 @@
     .g-side { @apply ml-auto flex shrink-0 items-center gap-3 pt-0.5; }
     @media (max-width: 639.98px) { .g-side { flex-basis: 100%; flex-wrap: wrap; justify-content: flex-start; row-gap: .375rem; padding-left: 3rem; } }
     .g-bulk { @apply whitespace-nowrap text-xs text-muted; }
+    .field-sm { @apply rounded border border-line-strong bg-surface px-1.5 py-0.5 text-xs text-ink; }
+    .decision { @apply inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-muted; }
 
     .rows { @apply border-t border-line; }
     .row { @apply border-b border-line last:border-b-0; scroll-margin-top: 4.5rem; }
@@ -194,6 +196,11 @@
     .tok-el { color: var(--tok-punc); font-style: italic; }
 
     .dlg { @apply w-[min(40rem,calc(100vw-2rem))] rounded-xl border border-line bg-surface p-0 text-ink shadow-2xl; }
+    .dlg-wide { @apply w-[min(80rem,calc(100vw-2rem))]; }
+    .st-fs { @apply space-y-2 rounded-lg border border-line p-3; }
+    .st-fs legend { @apply px-1 text-xs font-semibold uppercase tracking-wide text-muted; }
+    .st-label { @apply block text-sm font-medium; }
+    .st-hint { @apply text-xs text-muted; }
     .skip-link { @apply sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[60] focus:rounded-md focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:shadow-lg; }
   }
 </style>
@@ -210,6 +217,8 @@
             const K_THEME = 'theme';
             const K_PROGRESS = 'progress:';
             const K_PROMPT = 'promptContext';
+            const K_DECISIONS = 'decisions:';
+            const K_STATEMENT = 'statement:';
             const OFFICIAL_BASE = 'https://accessibilite.numerique.gouv.fr/methode/criteres-et-tests/#';
             const TOAST_MS = 8000;
             const DEFAULT_CONTEXT = '';
@@ -225,6 +234,9 @@
             };
             const STATUS_ORDER = Object.keys(STATUS_META);
             const MARKABLE = new Set(['non_compliant', 'to_verify']);
+            // A site decision replaces the agent status of these entries only.
+            const DECIDABLE = new Set(['non_compliant', 'to_verify']);
+            const DECISIONS = Object.freeze(['compliant', 'non_compliant', 'not_applicable']);
             const METHOD_META = {
                 automated: 'Automated',
                 agent_judgment: 'Agent judgment',
@@ -524,9 +536,8 @@
                 const entries = [];
                 const byKey = new Map();
                 const keyByDoneId = new Map();
-                const critMarkable = criteria.map(() => []);
-                const critPages = criteria.map(() => new Set());
-                const statusSeen = new Set(), methodSeen = new Set();
+                const critDecidable = criteria.map(() => false);
+                const methodSeen = new Set();
                 d.pages.forEach((p, pi) => {
                     const page = pages[pi];
                     const seenNum = new Set();
@@ -547,9 +558,12 @@
                             number: num,
                             topic: crit.topic,
                             title: crit.title,
+                            // status, decision and markable are set by applyDecisions.
+                            agentStatus: status,
                             status,
+                            decision: '',
+                            markable: false,
                             method,
-                            markable: MARKABLE.has(status),
                             finding: String(c.finding == null ? '' : c.finding),
                             affected: Array.isArray(c.affected_elements) ? c.affected_elements.map(x => String(x)) : [],
                             code: String(c.faulty_code == null ? '' : c.faulty_code),
@@ -565,9 +579,8 @@
                             correction: fold(e.correction),
                         };
                         e.nAll = [fold(num), fold(e.title), fold(e.topic), fold(e.path), e.f.finding, e.f.affected, e.f.code, e.f.correction].join('\u0001');
-                        statusSeen.add(status);
                         methodSeen.add(method);
-                        if (e.markable) { critMarkable[crit.idx].push(e.key); critPages[crit.idx].add(pi); }
+                        if (DECIDABLE.has(status)) critDecidable[crit.idx] = true;
                         entries.push(e);
                         byKey.set(e.key, e);
                         keyByDoneId.set(e.doneId, e.key);
@@ -576,14 +589,15 @@
 
                 const topics = [];
                 criteria.forEach(c => { if (!topics.includes(c.topic)) topics.push(c.topic); });
-                const statuses = STATUS_ORDER.filter(s => statusSeen.has(s)).concat([...statusSeen].filter(s => !STATUS_META[s]).sort());
                 const methods = Object.keys(METHOD_META).filter(m => methodSeen.has(m)).concat([...methodSeen].filter(m => !METHOD_META[m]).sort());
                 const date = String(d.date == null ? '' : d.date);
-                // Storage partition of the done marks: the audit date and the audited sites. Pages added to the
-                // report later keep the same partition; each mark also carries its page audit timestamp (doneId).
+                // Storage partition of the done marks and site decisions: the audit date and the audited sites. Pages
+                // added to the report later keep the same partition; each done mark also carries its page audit
+                // timestamp (doneId). The statement form is kept per audited sites only (siteId), across audits.
                 const origins = [...new Set(pages.map(p => { try { return new URL(p.url).origin; } catch (e) { return ''; } }))].sort();
+                const siteId = cyrb53(origins.join('|')).toString(36);
 
-                return {
+                const A = {
                     meta: {
                         date,
                         reference: String(d.reference_framework || 'RGAA'),
@@ -595,13 +609,40 @@
                     entries,
                     byKey,
                     keyByDoneId,
-                    critMarkable: critMarkable.map(a => Object.freeze(a)),
-                    scope: critPages.map(s => s.size),
-                    reportId: (date || 'nodate') + '-' + cyrb53(origins.join('|')).toString(36),
+                    critDecidable: Object.freeze(critDecidable),
+                    // critMarkable, scope and statuses depend on the site decisions: set by applyDecisions.
+                    critMarkable: [],
+                    scope: [],
+                    statuses: [],
+                    reportId: (date || 'nodate') + '-' + siteId,
+                    siteId,
                     topics: topics.map(t => ({ value: t, label: t })),
-                    statuses: statuses.map(s => ({ value: s, label: statusLabel(s) })),
                     methods: methods.map(m => ({ value: m, label: methodLabel(m) })),
                 };
+                applyDecisions(A, {});
+                return A;
+            }
+
+            // decisions: { criterion number: 'compliant' | 'non_compliant' | 'not_applicable' }, one per criterion for
+            // the whole site. A decision replaces the agent status of every non-compliant and to-verify entry of its
+            // criterion, on all pages; compliant and not applicable entries keep the agent status. Unknown values are
+            // ignored. Recomputes everything that depends on the statuses.
+            function applyDecisions(A, decisions) {
+                const markable = A.criteria.map(() => []);
+                const markablePages = A.criteria.map(() => new Set());
+                const seen = new Set();
+                for (const e of A.entries) {
+                    const d = Object.prototype.hasOwnProperty.call(decisions, e.number) ? decisions[e.number] : '';
+                    e.decision = DECIDABLE.has(e.agentStatus) && DECISIONS.includes(d) ? d : '';
+                    e.status = e.decision || e.agentStatus;
+                    e.markable = MARKABLE.has(e.status);
+                    if (e.markable) { markable[e.critIdx].push(e.key); markablePages[e.critIdx].add(e.pageIdx); }
+                    seen.add(e.status);
+                }
+                A.critMarkable = markable.map(a => Object.freeze(a));
+                A.scope = markablePages.map(s => s.size);
+                A.statuses = STATUS_ORDER.filter(s => seen.has(s)).concat([...seen].filter(s => !STATUS_META[s]).sort())
+                    .map(s => ({ value: s, label: statusLabel(s) }));
             }
 
             // ---------------------------------------------------------------------------
@@ -668,7 +709,8 @@
                 L.push('', '## Audit context', '');
                 L.push('- Page: ' + pageRef(A, e) + (page.audited_at ? ' (audited ' + page.audited_at + ')' : ''));
                 L.push(auditLine(A.meta));
-                L.push('- Status: ' + statusLabel(e.status) + '; detection method: ' + methodLabel(e.method).toLowerCase());
+                L.push('- Status: ' + statusLabel(e.status) + (e.decision ? ' (site decision of the reviewer; agent result: ' + statusLabel(e.agentStatus).toLowerCase() + ')' : '') +
+                    '; detection method: ' + methodLabel(e.method).toLowerCase());
                 L.push('- Scope: non-compliant or to verify on ' + scope + '/' + A.auditedCount + ' audited pages' + (scope > 1 ? '; the cause may be shared with the other pages.' : '.'));
                 if (same.length) L.push('- The same faulty code was also captured on: ' + same.join(', ') + '.');
                 if (e.finding) L.push('', '## Finding', '', e.finding);
@@ -714,7 +756,7 @@
                         ? (n > 1 ? 'identical faulty code on ' + n + ' pages' : E[0].path)
                         : (n > 1 ? 'identical finding on ' + n + ' pages' : E[0].path) + ', no faulty code captured';
                     L.push('', '### Issue ' + (i + 1) + ': ' + head, '', 'Pages:');
-                    E.forEach(e => L.push('- ' + pageRef(A, e) + ' (' + statusLabel(e.status) + ', ' + methodLabel(e.method).toLowerCase() + ')'));
+                    E.forEach(e => L.push('- ' + pageRef(A, e) + ' (' + statusLabel(e.status) + (e.decision ? ' by site decision' : '') + ', ' + methodLabel(e.method).toLowerCase() + ')'));
                     if (hasCode) L.push('', 'Faulty code, captured during the audit ("…" or "..." marks truncated parts):', '', mdFence(E[0].code, codeLang(E[0].code)));
                     const same = f => E.every(e => f(e) === f(E[0]));
                     const sharedSel = same(e => e.affected.join('\n'));
@@ -741,12 +783,424 @@
                 return L.join('\n') + '\n';
             }
 
+            // ---------------------------------------------------------------------------
+            // Accessibility statement (Markdown, French or English), after the official template:
+            // https://accessibilite.numerique.gouv.fr/ressources/modele-de-declaration/
+            // ---------------------------------------------------------------------------
+            // Official French wording of RGAA 4.1.2 (topics and criterion titles), from
+            // https://github.com/DISIC/accessibilite.numerique.gouv.fr/blob/main/RGAA/criteres.json (glossary links removed).
+            // Used by the French statement; viewer.test.mjs checks that it matches docs/rgaa-criteria.json.
+            const RGAA_FR = Object.freeze({
+                topics: Object.freeze({
+                    1: 'Images',
+                    2: 'Cadres',
+                    3: 'Couleurs',
+                    4: 'Multimédia',
+                    5: 'Tableaux',
+                    6: 'Liens',
+                    7: 'Scripts',
+                    8: 'Éléments obligatoires',
+                    9: 'Structuration de l’information',
+                    10: 'Présentation de l’information',
+                    11: 'Formulaires',
+                    12: 'Navigation',
+                    13: 'Consultation',
+                }),
+                criteria: Object.freeze({
+                    '1.1': 'Chaque image porteuse d’information a-t-elle une alternative textuelle ?',
+                    '1.2': 'Chaque image de décoration est-elle correctement ignorée par les technologies d’assistance ?',
+                    '1.3': 'Pour chaque image porteuse d’information ayant une alternative textuelle, cette alternative est-elle pertinente (hors cas particuliers) ?',
+                    '1.4': 'Pour chaque image utilisée comme CAPTCHA ou comme image-test, ayant une alternative textuelle, cette alternative permet-elle d’identifier la nature et la fonction de l’image ?',
+                    '1.5': 'Pour chaque image utilisée comme CAPTCHA, une solution d’accès alternatif au contenu ou à la fonction du CAPTCHA est-elle présente ?',
+                    '1.6': 'Chaque image porteuse d’information a-t-elle, si nécessaire, une description détaillée ?',
+                    '1.7': 'Pour chaque image porteuse d’information ayant une description détaillée, cette description est-elle pertinente ?',
+                    '1.8': 'Chaque image texte porteuse d’information, en l’absence d’un mécanisme de remplacement, doit si possible être remplacée par du texte stylé. Cette règle est-elle respectée (hors cas particuliers) ?',
+                    '1.9': 'Chaque légende d’image est-elle, si nécessaire, correctement reliée à l’image correspondante ?',
+                    '2.1': 'Chaque cadre a-t-il un titre de cadre ?',
+                    '2.2': 'Pour chaque cadre ayant un titre de cadre, ce titre de cadre est-il pertinent ?',
+                    '3.1': 'Dans chaque page web, l’information ne doit pas être donnée uniquement par la couleur. Cette règle est-elle respectée ?',
+                    '3.2': 'Dans chaque page web, le contraste entre la couleur du texte et la couleur de son arrière-plan est-il suffisamment élevé (hors cas particuliers) ?',
+                    '3.3': 'Dans chaque page web, les couleurs utilisées dans les composants d’interface ou les éléments graphiques porteurs d’informations sont-elles suffisamment contrastées (hors cas particuliers) ?',
+                    '4.1': 'Chaque média temporel pré-enregistré a-t-il, si nécessaire, une transcription textuelle ou une audiodescription (hors cas particuliers) ?',
+                    '4.2': 'Pour chaque média temporel pré-enregistré ayant une transcription textuelle ou une audiodescription synchronisée, celles-ci sont-elles pertinentes (hors cas particuliers) ?',
+                    '4.3': 'Chaque média temporel synchronisé pré-enregistré a-t-il, si nécessaire, des sous-titres synchronisés (hors cas particuliers) ?',
+                    '4.4': 'Pour chaque média temporel synchronisé pré-enregistré ayant des sous-titres synchronisés, ces sous-titres sont-ils pertinents ?',
+                    '4.5': 'Chaque média temporel pré-enregistré a-t-il, si nécessaire, une audiodescription synchronisée (hors cas particuliers) ?',
+                    '4.6': 'Pour chaque média temporel pré-enregistré ayant une audiodescription synchronisée, celle-ci est-elle pertinente ?',
+                    '4.7': 'Chaque média temporel est-il clairement identifiable (hors cas particuliers) ?',
+                    '4.8': 'Chaque média non temporel a-t-il, si nécessaire, une alternative (hors cas particuliers) ?',
+                    '4.9': 'Pour chaque média non temporel ayant une alternative, cette alternative est-elle pertinente ?',
+                    '4.10': 'Chaque son déclenché automatiquement est-il contrôlable par l’utilisateur ?',
+                    '4.11': 'La consultation de chaque média temporel est-elle, si nécessaire, contrôlable par le clavier et tout dispositif de pointage ?',
+                    '4.12': 'La consultation de chaque média non temporel est-elle contrôlable par le clavier et tout dispositif de pointage ?',
+                    '4.13': 'Chaque média temporel et non temporel est-il compatible avec les technologies d’assistance (hors cas particuliers) ?',
+                    '5.1': 'Chaque tableau de données complexe a-t-il un résumé ?',
+                    '5.2': 'Pour chaque tableau de données complexe ayant un résumé, celui-ci est-il pertinent ?',
+                    '5.3': 'Pour chaque tableau de mise en forme, le contenu linéarisé reste-t-il compréhensible ?',
+                    '5.4': 'Pour chaque tableau de données ayant un titre, le titre est-il correctement associé au tableau de données ?',
+                    '5.5': 'Pour chaque tableau de données ayant un titre, celui-ci est-il pertinent ?',
+                    '5.6': 'Pour chaque tableau de données, chaque en-tête de colonne et chaque en-tête de ligne sont-ils correctement déclarés ?',
+                    '5.7': 'Pour chaque tableau de données, la technique appropriée permettant d’associer chaque cellule avec ses en-têtes est-elle utilisée (hors cas particuliers) ?',
+                    '5.8': 'Chaque tableau de mise en forme ne doit pas utiliser d’éléments propres aux tableaux de données. Cette règle est-elle respectée ?',
+                    '6.1': 'Chaque lien est-il explicite (hors cas particuliers) ?',
+                    '6.2': 'Dans chaque page web, chaque lien a-t-il un intitulé ?',
+                    '7.1': 'Chaque script est-il, si nécessaire, compatible avec les technologies d’assistance ?',
+                    '7.2': 'Pour chaque script ayant une alternative, cette alternative est-elle pertinente ?',
+                    '7.3': 'Chaque script est-il contrôlable par le clavier et par tout dispositif de pointage (hors cas particuliers) ?',
+                    '7.4': 'Pour chaque script qui initie un changement de contexte, l’utilisateur est-il averti ou en a-t-il le contrôle ?',
+                    '7.5': 'Dans chaque page web, les messages de statut sont-ils correctement restitués par les technologies d’assistance ?',
+                    '8.1': 'Chaque page web est-elle définie par un type de document ?',
+                    '8.2': 'Pour chaque page web, le code source généré est-il valide selon le type de document spécifié ?',
+                    '8.3': 'Dans chaque page web, la langue par défaut est-elle présente ?',
+                    '8.4': 'Pour chaque page web ayant une langue par défaut, le code de langue est-il pertinent ?',
+                    '8.5': 'Chaque page web a-t-elle un titre de page ?',
+                    '8.6': 'Pour chaque page web ayant un titre de page, ce titre est-il pertinent ?',
+                    '8.7': 'Dans chaque page web, chaque changement de langue est-il indiqué dans le code source (hors cas particuliers) ?',
+                    '8.8': 'Dans chaque page web, le code de langue de chaque changement de langue est-il valide et pertinent ?',
+                    '8.9': 'Dans chaque page web, les balises ne doivent pas être utilisées uniquement à des fins de présentation. Cette règle est-elle respectée ?',
+                    '8.10': 'Dans chaque page web, les changements du sens de lecture sont-ils signalés ?',
+                    '9.1': 'Dans chaque page web, l’information est-elle structurée par l’utilisation appropriée de titres ?',
+                    '9.2': 'Dans chaque page web, la structure du document est-elle cohérente (hors cas particuliers) ?',
+                    '9.3': 'Dans chaque page web, chaque liste est-elle correctement structurée ?',
+                    '9.4': 'Dans chaque page web, chaque citation est-elle correctement indiquée ?',
+                    '10.1': 'Dans le site web, des feuilles de styles sont-elles utilisées pour contrôler la présentation de l’information ?',
+                    '10.2': 'Dans chaque page web, le contenu visible porteur d’information reste-t-il présent lorsque les feuilles de styles sont désactivées ?',
+                    '10.3': 'Dans chaque page web, l’information reste-t-elle compréhensible lorsque les feuilles de styles sont désactivées ?',
+                    '10.4': 'Dans chaque page web, le texte reste-t-il lisible lorsque la taille des caractères est augmentée jusqu’à 200 %, au moins (hors cas particuliers) ?',
+                    '10.5': 'Dans chaque page web, les déclarations CSS de couleurs de fond d’élément et de police sont-elles correctement utilisées ?',
+                    '10.6': 'Dans chaque page web, chaque lien dont la nature n’est pas évidente est-il visible par rapport au texte environnant ?',
+                    '10.7': 'Dans chaque page web, pour chaque élément recevant le focus, la prise de focus est-elle visible ?',
+                    '10.8': 'Pour chaque page web, les contenus cachés ont-ils vocation à être ignorés par les technologies d’assistance ?',
+                    '10.9': 'Dans chaque page web, l’information ne doit pas être donnée uniquement par la forme, taille ou position. Cette règle est-elle respectée ?',
+                    '10.10': 'Dans chaque page web, l’information ne doit pas être donnée par la forme, taille ou position uniquement. Cette règle est-elle implémentée de façon pertinente ?',
+                    '10.11': 'Pour chaque page web, les contenus peuvent-ils être présentés sans perte d’information ou de fonctionnalité et sans avoir recours soit à un défilement vertical pour une fenêtre ayant une hauteur de 256 px, soit à un défilement horizontal pour une fenêtre ayant une largeur de 320 px (hors cas particuliers) ?',
+                    '10.12': 'Dans chaque page web, les propriétés d’espacement du texte peuvent-elles être redéfinies par l’utilisateur sans perte de contenu ou de fonctionnalité (hors cas particuliers) ?',
+                    '10.13': 'Dans chaque page web, les contenus additionnels apparaissant à la prise de focus ou au survol d’un composant d’interface sont-ils contrôlables par l’utilisateur (hors cas particuliers) ?',
+                    '10.14': 'Dans chaque page web, les contenus additionnels apparaissant via les styles CSS uniquement peuvent-ils être rendus visibles au clavier et par tout dispositif de pointage ?',
+                    '11.1': 'Chaque champ de formulaire a-t-il une étiquette ?',
+                    '11.2': 'Chaque étiquette associée à un champ de formulaire est-elle pertinente (hors cas particuliers) ?',
+                    '11.3': 'Dans chaque formulaire, chaque étiquette associée à un champ de formulaire ayant la même fonction et répétée plusieurs fois dans une même page ou dans un ensemble de pages est-elle cohérente ?',
+                    '11.4': 'Dans chaque formulaire, chaque étiquette de champ et son champ associé sont-ils accolés (hors cas particuliers) ?',
+                    '11.5': 'Dans chaque formulaire, les champs de même nature sont-ils regroupés, si nécessaire ?',
+                    '11.6': 'Dans chaque formulaire, chaque regroupement de champs de même nature a-t-il une légende ?',
+                    '11.7': 'Dans chaque formulaire, chaque légende associée à un regroupement de champs de même nature est-elle pertinente ?',
+                    '11.8': 'Dans chaque formulaire, les items de même nature d’une liste de choix sont-ils regroupés de manière pertinente ?',
+                    '11.9': 'Dans chaque formulaire, l’intitulé de chaque bouton est-il pertinent (hors cas particuliers) ?',
+                    '11.10': 'Dans chaque formulaire, le contrôle de saisie est-il utilisé de manière pertinente (hors cas particuliers) ?',
+                    '11.11': 'Dans chaque formulaire, le contrôle de saisie est-il accompagné, si nécessaire, de suggestions facilitant la correction des erreurs de saisie ?',
+                    '11.12': 'Pour chaque formulaire qui modifie ou supprime des données, ou qui transmet des réponses à un test ou à un examen, ou dont la validation a des conséquences financières ou juridiques, les données saisies peuvent-elles être modifiées, mises à jour ou récupérées par l’utilisateur ?',
+                    '11.13': 'La finalité d’un champ de saisie peut-elle être déduite pour faciliter le remplissage automatique des champs avec les données de l’utilisateur ?',
+                    '12.1': 'Chaque ensemble de pages dispose-t-il de deux systèmes de navigation différents, au moins (hors cas particuliers) ?',
+                    '12.2': 'Dans chaque ensemble de pages, le menu et les barres de navigation sont-ils toujours à la même place (hors cas particuliers) ?',
+                    '12.3': 'La page « plan du site » est-elle pertinente ?',
+                    '12.4': 'Dans chaque ensemble de pages, la page « plan du site » est-elle accessible à partir d’une fonctionnalité identique ?',
+                    '12.5': 'Dans chaque ensemble de pages, le moteur de recherche est-il atteignable de manière identique ?',
+                    '12.6': 'Les zones de regroupement de contenus présentes dans plusieurs pages web (zones d’en-tête, de navigation principale, de contenu principal, de pied de page et de moteur de recherche) peuvent-elles être atteintes ou évitées ?',
+                    '12.7': 'Dans chaque page web, un lien d’évitement ou d’accès rapide à la zone de contenu principal est-il présent (hors cas particuliers) ?',
+                    '12.8': 'Dans chaque page web, l’ordre de tabulation est-il cohérent ?',
+                    '12.9': 'Dans chaque page web, la navigation ne doit pas contenir de piège au clavier. Cette règle est-elle respectée ?',
+                    '12.10': 'Dans chaque page web, les raccourcis clavier n’utilisant qu’une seule touche (lettre minuscule ou majuscule, ponctuation, chiffre ou symbole) sont-ils contrôlables par l’utilisateur ?',
+                    '12.11': 'Dans chaque page web, les contenus additionnels apparaissant au survol, à la prise de focus ou à l’activation d’un composant d’interface sont-ils si nécessaire atteignables au clavier ?',
+                    '13.1': 'Pour chaque page web, l’utilisateur a-t-il le contrôle de chaque limite de temps modifiant le contenu (hors cas particuliers) ?',
+                    '13.2': 'Dans chaque page web, l’ouverture d’une nouvelle fenêtre ne doit pas être déclenchée sans action de l’utilisateur. Cette règle est-elle respectée ?',
+                    '13.3': 'Dans chaque page web, chaque document bureautique en téléchargement possède-t-il, si nécessaire, une version accessible (hors cas particuliers) ?',
+                    '13.4': 'Pour chaque document bureautique ayant une version accessible, cette version offre-t-elle la même information ?',
+                    '13.5': 'Dans chaque page web, chaque contenu cryptique (art ASCII, émoticône, syntaxe cryptique) a-t-il une alternative ?',
+                    '13.6': 'Dans chaque page web, pour chaque contenu cryptique (art ASCII, émoticône, syntaxe cryptique) ayant une alternative, cette alternative est-elle pertinente ?',
+                    '13.7': 'Dans chaque page web, les changements brusques de luminosité ou les effets de flash sont-ils correctement utilisés ?',
+                    '13.8': 'Dans chaque page web, chaque contenu en mouvement ou clignotant est-il contrôlable par l’utilisateur ?',
+                    '13.9': 'Dans chaque page web, le contenu proposé est-il consultable quelle que soit l’orientation de l’écran (portrait ou paysage) (hors cas particuliers) ?',
+                    '13.10': 'Dans chaque page web, les fonctionnalités utilisables ou disponibles au moyen d’un geste complexe peuvent-elles être également disponibles au moyen d’un geste simple (hors cas particuliers) ?',
+                    '13.11': 'Dans chaque page web, les actions déclenchées au moyen d’un dispositif de pointage sur un point unique de l’écran peuvent-elles faire l’objet d’une annulation (hors cas particuliers) ?',
+                    '13.12': 'Dans chaque page web, les fonctionnalités qui impliquent un mouvement de l’appareil ou vers l’appareil peuvent-elles être satisfaites de manière alternative (hors cas particuliers) ?',
+                }),
+            });
+
+            // Fixed text of the official template; the English version is a literal translation (there is no official
+            // one), keeping the French legal names. ph: placeholders of the empty form fields.
+            const STATEMENT_TEXT = Object.freeze({
+                fr: Object.freeze({
+                    file: 'declaration-accessibilite',
+                    title: 'Déclaration d’accessibilité',
+                    commitment: e => e + ' s’engage à rendre ses sites internet, intranet, extranet et ses progiciels accessibles conformément à l’article 47 de la loi n°2005-102 du 11 février 2005.',
+                    strategyIntro: e => 'À cette fin, ' + e + ' met en œuvre la stratégie et les actions suivantes :',
+                    strategy: [
+                        p => 'Schéma pluriannuel de mise en accessibilité' + (p ? ' ' + p : ''),
+                        p => 'Actions réalisées' + (p ? ' en ' + p : ''),
+                        p => 'Plan d’actions' + (p ? ' ' + p : ''),
+                    ],
+                    scope: u => 'Cette déclaration d’accessibilité s’applique à ' + u + '.',
+                    hStatus: 'État de conformité',
+                    status: (site, level, version, reasons) => site + ' est **' + { full: 'totalement', partial: 'partiellement', none: 'non' }[level] +
+                        '** conforme avec le référentiel général d’amélioration de l’accessibilité (RGAA), version ' + version +
+                        (reasons ? ' en raison des non-conformités et des dérogations énumérées ci-dessous.' : '.'),
+                    hResults: 'Résultats des tests',
+                    auditIntro: a => 'L’audit de conformité réalisé par ' + a + ' révèle que :',
+                    rate: (r, v) => r + ' des critères du RGAA version ' + v + ' sont respectés',
+                    average: r => 'Le taux moyen de conformité du site s’élève à ' + r,
+                    grid: u => 'Accès à la grille d’audit RGAA ' + u + ' pour télécharger la grille d’audit',
+                    hContent: 'Contenus non accessibles',
+                    hFailures: 'Non-conformités',
+                    criterion: (n, t) => 'Critère ' + n + ' : ' + t,
+                    hExemptions: 'Dérogations pour charge disproportionnée',
+                    hOutOfScope: 'Contenus non soumis à l’obligation d’accessibilité',
+                    hEstablishment: 'Établissement de cette déclaration d’accessibilité',
+                    established: d => 'Cette déclaration a été établie le ' + d + '.',
+                    updated: d => 'Elle a été mise à jour le ' + d + '.',
+                    hTechnologies: 'Technologies utilisées pour la réalisation du site',
+                    hTestEnv: 'Environnement de test',
+                    testEnvIntro: 'Les vérifications de restitution de contenus ont été réalisées sur la base de la combinaison fournie par la base de référence du RGAA, avec les versions suivantes :',
+                    hTools: 'Outils pour évaluer l’accessibilité',
+                    hPages: 'Pages du site ayant fait l’objet de la vérification de conformité',
+                    hContact: 'Retour d’information et contact',
+                    contactIntro: s => 'Si vous n’arrivez pas à accéder à un contenu ou à un service, vous pouvez contacter le responsable de ' + s + ' pour être orienté vers une alternative accessible ou obtenir le contenu sous une autre forme.',
+                    contactForm: u => 'Envoyer un message ' + u,
+                    contactDetails: d => 'Contacter ' + d,
+                    hRemedies: 'Voies de recours',
+                    remedies: 'Si vous constatez un défaut d’accessibilité vous empêchant d’accéder à un contenu ou une fonctionnalité du site, que vous nous le signalez et que vous ne parvenez pas à obtenir une réponse de notre part, vous êtes en droit de faire parvenir vos doléances ou une demande de saisine au Défenseur des droits.',
+                    remediesIntro: 'Plusieurs moyens sont à votre disposition :',
+                    remediesList: ['Écrire un message au Défenseur des droits', 'Contacter le délégué du Défenseur des droits dans votre région', 'Envoyer un courrier par la poste (gratuit, ne pas mettre de timbre) :'],
+                    listSep: ' ;',
+                    listEnd: '.',
+                    decimal: ',',
+                    ph: Object.freeze({
+                        entity: '[Nom de l’entité]', siteUrl: '[www.nomdusite.gouv.fr]', site: '[Nom du site (url du site)]', siteName: '[Nom du site]',
+                        siteUrlShort: '[url du site]', siteNameInline: '[nom du site]', auditor: '[nom de l’entité qui a réalisé l’audit]', version: '[version]',
+                        contactForm: '[url du formulaire en ligne]', contactDetails: '[Nom de l’entité responsable du service en ligne et coordonnées]', item: '[à compléter]',
+                    }),
+                }),
+                en: Object.freeze({
+                    file: 'accessibility-statement',
+                    title: 'Accessibility statement',
+                    commitment: e => e + ' is committed to making its websites, intranets, extranets and software packages accessible in accordance with article 47 of loi n°2005-102 of 11 February 2005.',
+                    strategyIntro: e => 'To this end, ' + e + ' is implementing the following strategy and actions:',
+                    strategy: [
+                        p => 'Multi-year accessibility scheme' + (p ? ' ' + p : ''),
+                        p => 'Actions carried out' + (p ? ' in ' + p : ''),
+                        p => 'Action plan' + (p ? ' ' + p : ''),
+                    ],
+                    scope: u => 'This accessibility statement applies to ' + u + '.',
+                    hStatus: 'Compliance status',
+                    status: (site, level, version, reasons) => site + ' is **' + { full: 'fully compliant', partial: 'partially compliant', none: 'non-compliant' }[level] +
+                        '** with the référentiel général d’amélioration de l’accessibilité (RGAA), version ' + version +
+                        (reasons ? ', because of the non-conformities and exemptions listed below.' : '.'),
+                    hResults: 'Test results',
+                    auditIntro: a => 'The compliance audit carried out by ' + a + ' shows that:',
+                    rate: (r, v) => r + ' of the criteria of RGAA version ' + v + ' are met',
+                    average: r => 'The average compliance rate of the site is ' + r,
+                    grid: u => 'Access to the RGAA audit grid ' + u + ' to download the audit grid',
+                    hContent: 'Non-accessible content',
+                    hFailures: 'Non-conformities',
+                    criterion: (n, t) => 'Criterion ' + n + ': ' + t,
+                    hExemptions: 'Exemptions for disproportionate burden',
+                    hOutOfScope: 'Content not subject to the accessibility obligation',
+                    hEstablishment: 'Preparation of this accessibility statement',
+                    established: d => 'This statement was prepared on ' + d + '.',
+                    updated: d => 'It was updated on ' + d + '.',
+                    hTechnologies: 'Technologies used to build the site',
+                    hTestEnv: 'Test environment',
+                    testEnvIntro: 'Content rendering checks were carried out on the basis of the combination provided by the RGAA reference base, with the following versions:',
+                    hTools: 'Tools used to evaluate accessibility',
+                    hPages: 'Pages of the site checked for compliance',
+                    hContact: 'Feedback and contact',
+                    contactIntro: s => 'If you cannot access a piece of content or a service, you can contact the person in charge of ' + s + ' to be directed to an accessible alternative or to obtain the content in another form.',
+                    contactForm: u => 'Send a message ' + u,
+                    contactDetails: d => 'Contact ' + d,
+                    hRemedies: 'Remedies',
+                    remedies: 'If you notice an accessibility defect that prevents you from accessing a piece of content or a feature of the site, you report it to us and you do not manage to obtain a response from us, you are entitled to send your complaints or a request for referral to the Défenseur des droits.',
+                    remediesIntro: 'Several means are available to you:',
+                    remediesList: ['Write a message to the Défenseur des droits', 'Contact the delegate of the Défenseur des droits in your region', 'Send a letter by post (free of charge, do not put a stamp):'],
+                    listSep: ';',
+                    listEnd: '.',
+                    decimal: '.',
+                    ph: Object.freeze({
+                        entity: '[Organisation name]', siteUrl: '[www.sitename.gouv.fr]', site: '[Site name (site URL)]', siteName: '[Site name]',
+                        siteUrlShort: '[site URL]', siteNameInline: '[site name]', auditor: '[name of the entity that carried out the audit]', version: '[version]',
+                        contactForm: '[online form URL]', contactDetails: '[Name of the entity responsible for the online service and contact details]', item: '[to be completed]',
+                    }),
+                }),
+            });
+            const DDD_ADDRESS = Object.freeze(['Défenseur des droits', 'Libre réponse 71120', '75342 Paris CEDEX 07']);
+
+            // Fields of the statement form, all strings. date and updated are YYYY-MM-DD (input type=date); the
+            // multi-line fields (exemptions, outOfScope, technologies, testEnv, tools) give one list item per line.
+            const STATEMENT_FIELDS = Object.freeze(['lang', 'entity', 'siteName', 'siteUrl', 'planPeriod', 'planUrl', 'actionsPeriod', 'actionsUrl',
+                'actionPlanPeriod', 'actionPlanUrl', 'auditor', 'gridUrl', 'exemptions', 'outOfScope', 'date', 'updated', 'technologies', 'testEnv',
+                'tools', 'contactForm', 'contactDetails']);
+
+            // Site-level result of each criterion over the audited pages, after the RGAA method: non-compliant when it
+            // fails on at least one page, compliant when it passes on at least one page and fails on none, not
+            // applicable otherwise. A criterion with a to-verify (or unknown) entry left is undecided and blocks the
+            // statement. Rates are integers in hundredths of a percent, rounded down so that rounding never shows 100 %.
+            function computeConformity(A) {
+                const crit = A.criteria.map(c => ({ ci: c.idx, ncPages: [], c: 0, open: 0 }));
+                const perPage = A.pages.map(() => ({ c: 0, nc: 0 }));
+                for (const e of A.entries) {
+                    if (A.pages[e.pageIdx].error) continue;
+                    const r = crit[e.critIdx];
+                    if (e.status === 'non_compliant') { r.ncPages.push(e.pageIdx); perPage[e.pageIdx].nc++; }
+                    else if (e.status === 'compliant') { r.c++; perPage[e.pageIdx].c++; }
+                    else if (e.status !== 'not_applicable') r.open++;
+                }
+                const failing = crit.filter(r => r.ncPages.length).map(r => ({ ci: r.ci, pages: r.ncPages }));
+                const nc = failing.length;
+                const c = crit.filter(r => !r.ncPages.length && r.c).length;
+                const pageRates = A.pages.filter(p => !p.error).map(p => perPage[p.idx]).filter(x => x.c + x.nc > 0).map(x => x.c / (x.c + x.nc));
+                const undecided = crit.filter(r => r.open).map(r => r.ci);
+                const rate = c + nc ? Math.floor((c * 10000) / (c + nc)) : null;
+                return {
+                    undecided,
+                    notAudited: A.pages.filter(p => p.error).map(p => p.idx),
+                    compliant: c,
+                    nonCompliant: nc,
+                    failing,
+                    rate,
+                    // The epsilon absorbs floating-point error on exact values (0.7241 * 10000 = 7240.999…).
+                    average: pageRates.length ? Math.floor((pageRates.reduce((s, x) => s + x, 0) / pageRates.length) * 10000 + 1e-7) : null,
+                    level: rate === null ? null : nc === 0 ? 'full' : 2 * c >= c + nc ? 'partial' : 'none',
+                    ready: !undecided.length && rate !== null,
+                };
+            }
+
+            const mdUrl = u => (/^https?:\/\/[^\s<>]+$/i.test(u) ? '<' + u + '>' : u);
+            const listLines = text => String(text == null ? '' : text).split(/\r?\n/).map(l => l.trim().replace(/^[-*+]\s+/, '')).filter(Boolean);
+            const dmy = iso => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '')); return m ? m[3] + '/' + m[2] + '/' + m[1] : ''; };
+            const formatRate = (h, T) => Math.floor(h / 100) + T.decimal + String(h % 100).padStart(2, '0') + '%';
+            const todayIso = () => {
+                const d = new Date();
+                return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+            };
+            const hostOf = s => {
+                const u = String(s || '').trim();
+                if (!u) return '';
+                try { return new URL(/^https?:\/\//i.test(u) ? u : 'https://' + u).hostname; } catch (e) { return ''; }
+            };
+
+            // Initial values the report gives: the browser and the tools of the audit.
+            function statementDefaults(A) {
+                const env = A.meta.environment || {};
+                const known = x => typeof x === 'string' && x !== '' && x !== 'unknown';
+                return {
+                    testEnv: known(env.chromium) ? 'Chromium ' + env.chromium : '',
+                    tools: (known(env.playwright_mcp) ? 'Playwright MCP ' + env.playwright_mcp : 'Playwright MCP') + '\nClaude Code',
+                };
+            }
+            // The form shown for a site: the stored values, else the report defaults; the statement date defaults to today.
+            function statementForm(A, stored, today) {
+                const s = stored && typeof stored === 'object' ? stored : {};
+                const defaults = statementDefaults(A);
+                const form = {};
+                for (const k of STATEMENT_FIELDS) form[k] = typeof s[k] === 'string' ? s[k] : (defaults[k] || '');
+                if (form.lang !== 'en') form.lang = 'fr';
+                if (!form.date) form.date = today;
+                return form;
+            }
+            function statementFileName(A, form) {
+                const T = STATEMENT_TEXT[form.lang === 'en' ? 'en' : 'fr'];
+                const first = A.pages.find(p => !p.error && hostOf(p.url));
+                const host = hostOf(form.siteUrl) || (first ? hostOf(first.url) : '');
+                const date = /^\d{4}-\d{2}-\d{2}$/.test(String(form.date || '')) ? form.date : '';
+                return [T.file, host.replace(/[^a-z0-9.-]+/gi, '-'), date].filter(Boolean).join('_') + '.md';
+            }
+
+            // form: values of STATEMENT_FIELDS; today: YYYY-MM-DD, used when form.date is empty.
+            // Returns the Markdown statement, or null while computeConformity(A) is not ready.
+            function buildStatement(A, form, today) {
+                const K = computeConformity(A);
+                if (!K.ready) return null;
+                const fr = form.lang !== 'en';
+                const T = STATEMENT_TEXT[fr ? 'fr' : 'en'];
+                const v = k => String(form[k] == null ? '' : form[k]).trim();
+                const entity = v('entity') || T.ph.entity;
+                const name = v('siteName'), url = v('siteUrl');
+                const site = name || url ? (name || T.ph.siteName) + ' (' + (url ? mdUrl(url) : T.ph.siteUrlShort) + ')' : T.ph.site;
+                const version = A.meta.reference.replace(/^RGAA\s*/i, '').trim() || T.ph.version;
+                const out = [];
+                const block = (...ls) => { out.push(...ls, ''); };
+                const list = (items, punctuate) => block(...items.map((s, i) => '- ' + s + (punctuate ? (i === items.length - 1 ? T.listEnd : T.listSep) : '')));
+                const required = k => { const l = listLines(form[k]); return l.length ? l : [T.ph.item]; };
+
+                block('# ' + T.title);
+                block(T.commitment(entity));
+                const strategy = [['planPeriod', 'planUrl'], ['actionsPeriod', 'actionsUrl'], ['actionPlanPeriod', 'actionPlanUrl']]
+                    .map(([p, u], i) => (v(u) ? T.strategy[i](v(p)) + ' ' + mdUrl(v(u)) : null))
+                    .filter(Boolean);
+                if (strategy.length) {
+                    block(T.strategyIntro(entity));
+                    list(strategy, true);
+                }
+                block(T.scope(url ? mdUrl(url) : T.ph.siteUrl));
+
+                block('## ' + T.hStatus);
+                block(T.status(site, K.level, version, K.level !== 'full'));
+                block('### ' + T.hResults);
+                block(T.auditIntro(v('auditor') || T.ph.auditor));
+                const results = [T.rate(formatRate(K.rate, T), version), T.average(formatRate(K.average, T))];
+                if (v('gridUrl')) results.push(T.grid(mdUrl(v('gridUrl'))));
+                list(results, true);
+
+                const exemptions = listLines(form.exemptions);
+                const outOfScope = listLines(form.outOfScope);
+                if (K.failing.length || exemptions.length || outOfScope.length) {
+                    block('## ' + T.hContent);
+                    if (K.failing.length) {
+                        block('### ' + T.hFailures);
+                        // failing is in criterion order, so each topic is contiguous.
+                        let topic = null, items = [];
+                        for (const f of K.failing) {
+                            const c = A.criteria[f.ci];
+                            const topicNum = c.number.split('.')[0];
+                            if (topicNum !== topic) {
+                                if (items.length) block(...items);
+                                items = [];
+                                block('#### ' + (fr ? RGAA_FR.topics[topicNum] || c.topic : c.topic));
+                                topic = topicNum;
+                            }
+                            items.push('- ' + T.criterion(c.number, fr ? RGAA_FR.criteria[c.number] || c.title : c.title));
+                            f.pages.forEach(pi => items.push('  - ' + mdUrl(A.pages[pi].url)));
+                        }
+                        if (items.length) block(...items);
+                    }
+                    if (exemptions.length) { block('### ' + T.hExemptions); list(exemptions, false); }
+                    if (outOfScope.length) { block('### ' + T.hOutOfScope); list(outOfScope, false); }
+                }
+
+                block('## ' + T.hEstablishment);
+                block(T.established(dmy(v('date')) || dmy(today)));
+                if (dmy(v('updated'))) block(T.updated(dmy(v('updated'))));
+                block('### ' + T.hTechnologies);
+                list(required('technologies'), false);
+                block('### ' + T.hTestEnv);
+                block(T.testEnvIntro);
+                list(required('testEnv'), false);
+                block('### ' + T.hTools);
+                list(required('tools'), false);
+                block('### ' + T.hPages);
+                list(A.pages.filter(p => !p.error).map(p => mdUrl(p.url)), false);
+
+                block('## ' + T.hContact);
+                block(T.contactIntro(name || T.ph.siteNameInline));
+                list([T.contactForm(v('contactForm') ? mdUrl(v('contactForm')) : T.ph.contactForm), T.contactDetails(v('contactDetails') || T.ph.contactDetails)], true);
+
+                block('## ' + T.hRemedies);
+                block(T.remedies);
+                block(T.remediesIntro);
+                // The postal address is part of the last item, one line each (backslash: Markdown hard line break).
+                const r = T.remediesList;
+                block('- ' + r[0], '- ' + r[1], '- ' + r[2] + '\\', ...DDD_ADDRESS.map((l, i) => '  ' + l + (i < DDD_ADDRESS.length - 1 ? '\\' : '')));
+                return out.join('\n').replace(/\n+$/, '\n');
+            }
+
             // Pure functions, exposed for the Node.js tests (viewer/viewer.test.mjs).
-            window.RgaaViewer = Object.freeze({ parseAudit, buildEntryPrompt, buildCriterionPrompt, renderCode, findRanges });
+            window.RgaaViewer = Object.freeze({
+                parseAudit, applyDecisions, buildEntryPrompt, buildCriterionPrompt, renderCode, findRanges,
+                computeConformity, statementForm, statementFileName, buildStatement, RGAA_FR,
+            });
 
             // ---------------------------------------------------------------------------
             // Alpine component
             // ---------------------------------------------------------------------------
+            const STATEMENT_EMPTY = Object.freeze({ ready: false, md: '', undecided: [], notAudited: [], noApplicable: false });
             let A = null;              // parsed audit (kept outside Alpine's reactivity)
             const R = {                // non-reactive runtime state
                 sig: null, F: null, base: null, view: 'criterion', expanded: {}, gen: 0,
@@ -794,6 +1248,9 @@
                     live: '',
                     promptContext: DEFAULT_CONTEXT,
                     promptFlash: '',
+                    decisions: {},
+                    st: Object.fromEntries(STATEMENT_FIELDS.map(k => [k, ''])),
+                    stOut: STATEMENT_EMPTY,
 
                     // ---- lifecycle -------------------------------------------------------
                     async init() {
@@ -874,11 +1331,16 @@
                         this.pageCount = parsed.pages.length;
                         this.auditedCount = parsed.auditedCount;
                         this.notAudited = parsed.pages.filter(p => p.error).map(p => ({ id: p.id, path: p.path, url: p.url, error: p.error }));
+                        // Site decisions first: they set the statuses, which the status list and the done marks depend on.
+                        this.decisions = this.readDecisions();
+                        applyDecisions(A, window.Alpine.raw(this.decisions));
                         this.statusList = parsed.statuses;
                         this.topicList = parsed.topics;
                         this.methodList = parsed.methods;
                         this.pageList = parsed.pages.map(p => ({ id: p.id, idx: p.idx, path: p.path, url: p.url, error: p.error }));
                         this.done = this.readDone();
+                        this.st = this.readStatementForm();
+                        this.stOut = STATEMENT_EMPTY;
                         R.expanded = {};
                         this.collapsed = {};
                         this.level = 1;
@@ -910,6 +1372,155 @@
                         if (!A) return;
                         const ids = R.foreignDone.concat(Object.keys(this.done).map(k => A.byKey.get(k).doneId));
                         if (!store.set(K_PROGRESS + A.reportId, JSON.stringify(ids))) this.warn = 'The progress could not be saved in the browser storage.';
+                    },
+
+                    // ---- site decisions ----------------------------------------------------------
+                    // Stored per report (date and audited sites) as { criterion number: status }.
+                    readDecisions() {
+                        const out = {};
+                        let raw;
+                        try {
+                            raw = JSON.parse(store.get(K_DECISIONS + A.reportId) || '{}');
+                        } catch (e) {
+                            this.warn = 'The stored site decisions of this audit could not be read: every criterion starts from the agent results.';
+                            return out;
+                        }
+                        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+                            Object.entries(raw).forEach(([num, d]) => { if (DECISIONS.includes(d)) out[num] = d; });
+                        }
+                        return out;
+                    },
+                    saveDecisions() {
+                        const raw = window.Alpine.raw(this.decisions);
+                        const key = K_DECISIONS + A.reportId;
+                        if (!Object.keys(raw).length) { store.del(key); return; }
+                        if (!store.set(key, JSON.stringify(raw))) this.warn = 'The site decisions could not be saved in the browser storage.';
+                    },
+                    isDecidable(ci) { return !!A && A.critDecidable[ci]; },
+                    critNumber(ci) { return A ? A.criteria[ci].number : ''; },
+                    decisionOf(ci) { return (A && this.decisions[A.criteria[ci].number]) || ''; },
+                    // value: one of DECISIONS, or '' to go back to the agent results. The list keeps its order and
+                    // membership until the next refresh, like done marks; badges, counts and checkboxes update now.
+                    setDecision(ci, value) {
+                        if (!this.isDecidable(ci)) return;
+                        const num = A.criteria[ci].number;
+                        const next = DECISIONS.includes(value) ? value : '';
+                        if (this.decisionOf(ci) === next) return;
+                        // Persist the done marks first: readDone sets aside the marks of entries that stop being markable.
+                        this.saveDone();
+                        if (next) this.decisions[num] = next; else delete this.decisions[num];
+                        this.saveDecisions();
+                        applyDecisions(A, window.Alpine.raw(this.decisions));
+                        this.statusList = A.statuses;
+                        // Update the done map in place: every row's markup depends on the done property, and replacing
+                        // it would render every row again (and lose the focus).
+                        const nextDone = this.readDone();
+                        Object.keys(window.Alpine.raw(this.done)).forEach(k => { if (!nextDone[k]) delete this.done[k]; });
+                        Object.keys(nextDone).forEach(k => { if (!this.done[k]) this.done[k] = true; });
+                        this.softRefresh();
+                        this.recount();
+                        this.renderCriterionRows(ci);
+                        this.syncRows([]);
+                        this.say('Criterion ' + num + ': ' + (next ? 'site decision set to ' + statusLabel(next).toLowerCase() : 'back to the agent results') + '.');
+                    },
+                    // Recompute the counts of the groups shown, without filtering or sorting them again.
+                    softRefresh() {
+                        const byStatus = {};
+                        let markable = 0;
+                        this.groups = Object.freeze(this.groups.map(g => {
+                            if (g.notAudited) return g;
+                            const counts = {}, mkeys = [];
+                            for (const k of g.keys) {
+                                const e = A.byKey.get(k);
+                                counts[e.status] = (counts[e.status] || 0) + 1;
+                                byStatus[e.status] = (byStatus[e.status] || 0) + 1;
+                                if (e.markable) { mkeys.push(k); markable++; }
+                            }
+                            return Object.freeze({ ...g, counts: Object.freeze(counts), mkeys: Object.freeze(mkeys) });
+                        }));
+                        this.snap = Object.freeze({ ...this.snap, byStatus: Object.freeze(byStatus), markable });
+                    },
+                    // Render again the rows of a criterion whose statuses changed, keeping the focus on the same control.
+                    renderCriterionRows(ci) {
+                        const active = document.activeElement;
+                        const inRow = active && active.closest && active.closest('#results li.row');
+                        const focusKey = inRow ? active.getAttribute('data-key') : null;
+                        const focusCls = focusKey ? [...active.classList].find(c => c.startsWith('js-')) : null;
+                        for (const e of A.entries) {
+                            if (e.critIdx !== ci) continue;
+                            const line = document.querySelector('#results .row-line[data-key="' + CSS.escape(e.key) + '"]');
+                            const li = line && line.closest('li.row');
+                            if (li) li.innerHTML = this.rowHtml(e.key);
+                        }
+                        if (focusKey && focusCls) {
+                            const el = document.querySelector('#results .' + focusCls + '[data-key="' + CSS.escape(focusKey) + '"]');
+                            if (el) el.focus({ preventScroll: true });
+                        }
+                    },
+                    decisionHtml(e) {
+                        const cur = window.Alpine.raw(this.decisions)[e.number] || '';
+                        const opts = [['', 'Agent results']].concat(DECISIONS.map(d => [d, statusLabel(d)]));
+                        return '<label class="decision"><span class="d-k">Site decision for ' + esc(e.number) + '</span>' +
+                            '<select class="field-sm js-decision" data-key="' + esc(e.key) + '" data-crit="' + e.critIdx + '">' +
+                            opts.map(([v, l]) => '<option value="' + v + '"' + (v === cur ? ' selected' : '') + '>' + esc(l) + '</option>').join('') +
+                            '</select></label>';
+                    },
+
+                    // ---- accessibility statement ----------------------------------------------------
+                    // The form is stored per audited sites, across audits. The statement date is stored only when it is
+                    // not today, so that it defaults to the current day; the prefilled fields only when they were changed.
+                    readStatementForm() {
+                        let stored = null;
+                        try {
+                            stored = JSON.parse(store.get(K_STATEMENT + A.siteId) || 'null');
+                        } catch (e) {
+                            this.warn = 'The stored statement form of this site could not be read: it starts empty.';
+                        }
+                        return statementForm(A, stored, todayIso());
+                    },
+                    saveStatementForm() {
+                        const form = { ...window.Alpine.raw(this.st) };
+                        if (form.date === todayIso()) form.date = '';
+                        const defaults = statementDefaults(A);
+                        Object.keys(defaults).forEach(k => { if (form[k] === defaults[k]) delete form[k]; });
+                        if (!store.set(K_STATEMENT + A.siteId, JSON.stringify(form))) this.warn = 'The statement form could not be saved in the browser storage.';
+                    },
+                    openStatement() {
+                        if (!A) return;
+                        this.updateStatement();
+                        if (!this.$refs.statement.open) this.$refs.statement.showModal();
+                    },
+                    onStatementInput() {
+                        if (!A) return;
+                        this.saveStatementForm();
+                        this.updateStatement();
+                    },
+                    updateStatement() {
+                        const K = computeConformity(A);
+                        this.stOut = Object.freeze({
+                            ready: K.ready,
+                            md: K.ready ? buildStatement(A, window.Alpine.raw(this.st), todayIso()) : '',
+                            undecided: K.undecided.map(ci => ({ number: A.criteria[ci].number, title: A.criteria[ci].title })),
+                            notAudited: K.notAudited.map(pi => ({ url: A.pages[pi].url, error: A.pages[pi].error })),
+                            noApplicable: !K.undecided.length && K.rate === null,
+                        });
+                    },
+                    copyStatement(btn) {
+                        if (!this.stOut.ready) return false;
+                        return this.copy(this.stOut.md, btn, 'Statement copied to the clipboard.');
+                    },
+                    downloadStatement() {
+                        if (!this.stOut.ready) return;
+                        const name = statementFileName(A, window.Alpine.raw(this.st));
+                        const url = URL.createObjectURL(new Blob([this.stOut.md], { type: 'text/markdown;charset=utf-8' }));
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = name;
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        setTimeout(() => URL.revokeObjectURL(url), 0);
+                        this.say('Statement downloaded: ' + name + '.');
                     },
 
                     // ---- drag and drop -----------------------------------------------------
@@ -1291,6 +1902,7 @@
                             '<button type="button" class="btn-sm js-copy" data-key="' + ek + '" data-kind="' + kind + '" data-idx="' + idx + '" data-label="' + esc(label) + '" aria-label="' + esc(aria) + '">' + esc(label) + '</button>';
                         let h = '<div class="details">';
                         h += '<div class="d-meta">' +
+                            (e.decision ? '<span><span class="d-k">Agent result</span> ' + esc(statusLabel(e.agentStatus)) + ', replaced by the site decision</span>' : '') +
                             '<span><span class="d-k">Method</span> ' + esc(methodLabel(e.method)) + '</span>' +
                             '<span><span class="d-k">Topic</span> ' + esc(e.topic) + '</span>' +
                             (R.view === 'page' ? '<span><span class="d-k">Scope</span> ' + esc(this.scopeText(e.critIdx)) + '</span>' : '') +
@@ -1315,14 +1927,16 @@
                             h += '<section><div class="d-head"><h4 class="d-h">Expected correction</h4>' + copyBtn('fix', -1, 'Copy', 'Copy expected correction') +
                                 '</div><p class="d-text">' + hlText(e.correction, t) + '</p></section>';
                         }
+                        const actions = [];
+                        if (DECIDABLE.has(e.agentStatus)) actions.push(this.decisionHtml(e));
                         if (e.markable) {
                             const allLabel = this.allPromptLabel(e.critIdx, true);
-                            h += '<div class="flex flex-wrap gap-2">' +
-                                '<button type="button" class="btn js-bulk" data-crit="' + e.critIdx + '">' + esc(this.bulkBtnText(e.critIdx, true)) + '</button>' +
-                                '<button type="button" class="btn js-prompt" data-key="' + ek + '" data-label="Copy prompt" aria-label="' + esc('Copy prompt for criterion ' + e.number + ' on ' + e.path) + '">Copy prompt</button>' +
-                                '<button type="button" class="btn js-prompt-all" data-crit="' + e.critIdx + '" data-label="' + esc(allLabel) + '"' + (this.openCount(e.critIdx, true) ? '' : ' disabled') + '>' + esc(allLabel) + '</button>' +
-                                '</div>';
+                            actions.push(
+                                '<button type="button" class="btn js-bulk" data-crit="' + e.critIdx + '">' + esc(this.bulkBtnText(e.critIdx, true)) + '</button>',
+                                '<button type="button" class="btn js-prompt" data-key="' + ek + '" data-label="Copy prompt" aria-label="' + esc('Copy prompt for criterion ' + e.number + ' on ' + e.path) + '">Copy prompt</button>',
+                                '<button type="button" class="btn js-prompt-all" data-crit="' + e.critIdx + '" data-label="' + esc(allLabel) + '"' + (this.openCount(e.critIdx, true) ? '' : ' disabled') + '>' + esc(allLabel) + '</button>');
                         }
+                        if (actions.length) h += '<div class="flex flex-wrap items-center gap-2">' + actions.join('') + '</div>';
                         return h + '</div>';
                     },
                     redirectHtml(pageIdx, ext) {
@@ -1415,7 +2029,9 @@
                     },
                     onResultsChange(ev) {
                         const cb = ev.target;
-                        if (cb && cb.classList && cb.classList.contains('js-done')) this.toggleDone(cb.getAttribute('data-key'), cb.checked);
+                        if (!cb || !cb.classList) return;
+                        if (cb.classList.contains('js-done')) this.toggleDone(cb.getAttribute('data-key'), cb.checked);
+                        else if (cb.classList.contains('js-decision')) this.setDecision(Number(cb.getAttribute('data-crit')), cb.value);
                     },
                     doneAria(k) {
                         const e = A.byKey.get(k);
@@ -1526,6 +2142,9 @@
                         this.error = '';
                         this.drawer = false;
                         this.promptContext = DEFAULT_CONTEXT;
+                        this.decisions = {};
+                        this.st = Object.fromEntries(STATEMENT_FIELDS.map(k => [k, '']));
+                        this.stOut = STATEMENT_EMPTY;
                         this.applyTheme(R.mqDark && R.mqDark.matches ? 'dark' : 'light', false);
                         this.$refs.purge.close();
                         this.say('All data stored by this viewer has been deleted.');
@@ -1757,6 +2376,7 @@
                                 <input type="file" accept=".json,application/json" class="sr-only"
                                     @change="onFileInput($event)">
                             </label>
+                            <button type="button" class="btn" @click="openStatement()">Accessibility statement</button>
                             <button type="button" class="btn-icon" @click="toggleTheme()"
                                 :aria-label="theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
                                 :title="theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'">
@@ -2086,6 +2706,19 @@
                                             </button>
                                         </h3>
                                         <div class="g-side">
+                                            <template x-if="g.kind === 'c' && isDecidable(g.ref)">
+                                                <label class="decision">
+                                                    <span aria-hidden="true">Site decision</span>
+                                                    <select class="field-sm" :value="decisionOf(g.ref)"
+                                                        @change="setDecision(g.ref, $event.target.value)"
+                                                        :aria-label="'Site decision for criterion ' + critNumber(g.ref)">
+                                                        <option value="">Agent results</option>
+                                                        <option value="compliant">Compliant</option>
+                                                        <option value="non_compliant">Non-compliant</option>
+                                                        <option value="not_applicable">Not applicable</option>
+                                                    </select>
+                                                </label>
+                                            </template>
                                             <template x-if="hasBulk(g)">
                                                 <label class="g-bulk" :for="'bulk-' + g.id"
                                                     x-text="bulkText(g.ref)"></label>
@@ -2249,6 +2882,11 @@
                     <li>Done states are stored in this browser for each audited page (page URL + page audit
                         timestamp): pages added to the report later keep the progress of the others. Opened from disk,
                         every local copy of this viewer shares the same storage.</li>
+                    <li>Site decision (criterion header or entry details): replaces the agent result of every
+                        non-compliant and to-verify entry of the criterion, on all pages. Badges, filters, counts and
+                        prompts use the decided status; the details keep the agent result.</li>
+                    <li>Accessibility statement: Markdown after the official template, in French or English. It needs a
+                        site decision for every criterion left to verify; done marks are ignored.</li>
                 </ul>
             </div>
         </dialog>
@@ -2279,13 +2917,232 @@
             </div>
         </dialog>
 
+        <!-- Accessibility statement dialog -->
+        <dialog x-ref="statement" class="dlg dlg-wide" aria-labelledby="st-title" aria-describedby="st-desc">
+            <div class="flex max-h-[90vh] flex-col">
+                <div class="flex items-start justify-between gap-4 border-b border-line px-5 pb-3 pt-5">
+                    <div class="min-w-0">
+                        <h2 id="st-title" class="text-lg font-semibold">Accessibility statement</h2>
+                        <p id="st-desc" class="mt-1 text-sm text-ink-2">Markdown statement after the <a class="link"
+                                href="https://accessibilite.numerique.gouv.fr/ressources/modele-de-declaration/"
+                                target="_blank" rel="noopener noreferrer">official template<span class="sr-only"> (opens
+                                    in a new tab)</span></a>, computed from the audit and the site decisions; done marks
+                            are ignored. The form is saved in this browser for the audited site.</p>
+                    </div>
+                    <form method="dialog"><button class="btn-icon size-8" aria-label="Close accessibility statement"><svg
+                                class="size-4" viewBox="0 0 20 20" aria-hidden="true">
+                                <path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="2"
+                                    stroke-linecap="round" />
+                            </svg></button></form>
+                </div>
+                <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+                    <template x-if="stOut.undecided.length">
+                        <section class="mb-4 rounded-md border border-danger bg-danger-soft px-3 py-2 text-sm text-danger"
+                            aria-labelledby="st-blocked-title">
+                            <h3 id="st-blocked-title" class="font-semibold"
+                                x-text="stOut.undecided.length === 1 ? '1 criterion still to decide' : stOut.undecided.length + ' criteria still to decide'">
+                            </h3>
+                            <p class="mt-1">The statement needs a site decision for every criterion with a to-verify
+                                entry. Set it in the criterion header (By criterion view) or in the details of one of its
+                                entries.</p>
+                            <ul class="mt-1 list-disc space-y-0.5 pl-5">
+                                <template x-for="c in stOut.undecided" :key="c.number">
+                                    <li><span class="font-mono" x-text="c.number"></span> <span x-text="c.title"></span>
+                                    </li>
+                                </template>
+                            </ul>
+                        </section>
+                    </template>
+                    <template x-if="stOut.noApplicable">
+                        <p class="mb-4 rounded-md border border-danger bg-danger-soft px-3 py-2 text-sm text-danger">No
+                            criterion is compliant or non-compliant on the audited pages: the conformity rate cannot be
+                            computed.</p>
+                    </template>
+                    <template x-if="stOut.notAudited.length">
+                        <section class="mb-4 rounded-md border border-line-strong bg-subtle px-3 py-2 text-sm text-ink-2"
+                            aria-labelledby="st-na-title">
+                            <h3 id="st-na-title" class="font-semibold text-ink"
+                                x-text="(stOut.notAudited.length === 1 ? '1 page' : stOut.notAudited.length + ' pages') + ' left out of the statement'">
+                            </h3>
+                            <p class="mt-1">They could not be audited: they are not in the page list or the rates. Audit
+                                them again before publishing the statement.</p>
+                            <ul class="mt-1 list-disc space-y-0.5 pl-5">
+                                <template x-for="p in stOut.notAudited" :key="p.url">
+                                    <li><span class="font-mono text-[13px] [overflow-wrap:anywhere]" x-text="p.url"></span>:
+                                        <span x-text="p.error"></span></li>
+                                </template>
+                            </ul>
+                        </section>
+                    </template>
+
+                    <div class="grid gap-4 lg:grid-cols-2">
+                        <form class="space-y-3" @input="onStatementInput()" @change="onStatementInput()" @submit.prevent>
+                            <fieldset class="st-fs">
+                                <legend>Language</legend>
+                                <div class="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+                                    <label class="inline-flex items-center gap-1.5"><input type="radio" name="st-lang"
+                                            value="fr" x-model="st.lang"> Français</label>
+                                    <label class="inline-flex items-center gap-1.5"><input type="radio" name="st-lang"
+                                            value="en" x-model="st.lang"> English (translation of the template)</label>
+                                </div>
+                            </fieldset>
+
+                            <fieldset class="st-fs">
+                                <legend>Organisation and site</legend>
+                                <div>
+                                    <label for="st-entity" class="st-label">Organisation name</label>
+                                    <input id="st-entity" type="text" class="field mt-1" x-model="st.entity">
+                                </div>
+                                <div>
+                                    <label for="st-site-name" class="st-label">Site name</label>
+                                    <input id="st-site-name" type="text" class="field mt-1" x-model="st.siteName">
+                                </div>
+                                <div>
+                                    <label for="st-site-url" class="st-label">Site URL</label>
+                                    <p id="st-site-url-hint" class="st-hint">The published site, which may differ from the
+                                        audited host (pre-production).</p>
+                                    <input id="st-site-url" type="url" class="field mt-1" x-model="st.siteUrl"
+                                        aria-describedby="st-site-url-hint" placeholder="https://www.example.gouv.fr">
+                                </div>
+                            </fieldset>
+
+                            <fieldset class="st-fs">
+                                <legend>Strategy (optional)</legend>
+                                <p class="st-hint">A line without URL is left out; the section is left out when every URL
+                                    is empty.</p>
+                                <div class="grid gap-2 sm:grid-cols-[9rem_1fr]">
+                                    <div>
+                                        <label for="st-plan-period" class="st-label">Multi-year scheme: period</label>
+                                        <input id="st-plan-period" type="text" class="field mt-1" x-model="st.planPeriod"
+                                            placeholder="2025-2027">
+                                    </div>
+                                    <div>
+                                        <label for="st-plan-url" class="st-label">Multi-year scheme: URL</label>
+                                        <input id="st-plan-url" type="url" class="field mt-1" x-model="st.planUrl">
+                                    </div>
+                                    <div>
+                                        <label for="st-actions-period" class="st-label">Actions carried out: period</label>
+                                        <input id="st-actions-period" type="text" class="field mt-1"
+                                            x-model="st.actionsPeriod" placeholder="2024">
+                                    </div>
+                                    <div>
+                                        <label for="st-actions-url" class="st-label">Actions carried out: URL</label>
+                                        <input id="st-actions-url" type="url" class="field mt-1" x-model="st.actionsUrl">
+                                    </div>
+                                    <div>
+                                        <label for="st-action-plan-period" class="st-label">Action plan: period</label>
+                                        <input id="st-action-plan-period" type="text" class="field mt-1"
+                                            x-model="st.actionPlanPeriod" placeholder="2025">
+                                    </div>
+                                    <div>
+                                        <label for="st-action-plan-url" class="st-label">Action plan: URL</label>
+                                        <input id="st-action-plan-url" type="url" class="field mt-1"
+                                            x-model="st.actionPlanUrl">
+                                    </div>
+                                </div>
+                            </fieldset>
+
+                            <fieldset class="st-fs">
+                                <legend>Audit</legend>
+                                <div>
+                                    <label for="st-auditor" class="st-label">Audit carried out by</label>
+                                    <input id="st-auditor" type="text" class="field mt-1" x-model="st.auditor">
+                                </div>
+                                <div>
+                                    <label for="st-grid" class="st-label">Audit grid URL (optional)</label>
+                                    <input id="st-grid" type="url" class="field mt-1" x-model="st.gridUrl">
+                                </div>
+                            </fieldset>
+
+                            <fieldset class="st-fs">
+                                <legend>Non-accessible content (optional)</legend>
+                                <p class="st-hint">One item per line. An empty field leaves its section out.</p>
+                                <div>
+                                    <label for="st-exemptions" class="st-label">Exemptions for disproportionate
+                                        burden</label>
+                                    <textarea id="st-exemptions" rows="3" class="field mt-1"
+                                        x-model="st.exemptions"></textarea>
+                                </div>
+                                <div>
+                                    <label for="st-oos" class="st-label">Content not subject to the accessibility
+                                        obligation</label>
+                                    <textarea id="st-oos" rows="3" class="field mt-1" x-model="st.outOfScope"></textarea>
+                                </div>
+                            </fieldset>
+
+                            <fieldset class="st-fs">
+                                <legend>Preparation of the statement</legend>
+                                <div class="grid gap-2 sm:grid-cols-2">
+                                    <div>
+                                        <label for="st-date" class="st-label">Statement date</label>
+                                        <input id="st-date" type="date" class="field mt-1" x-model="st.date">
+                                    </div>
+                                    <div>
+                                        <label for="st-updated" class="st-label">Updated on (optional)</label>
+                                        <input id="st-updated" type="date" class="field mt-1" x-model="st.updated">
+                                    </div>
+                                </div>
+                                <p class="st-hint">One item per line in the fields below.</p>
+                                <div>
+                                    <label for="st-tech" class="st-label">Technologies used to build the site</label>
+                                    <textarea id="st-tech" rows="3" class="field mt-1" x-model="st.technologies"
+                                        placeholder="HTML5&#10;CSS&#10;JavaScript"></textarea>
+                                </div>
+                                <div>
+                                    <label for="st-testenv" class="st-label">Test environment</label>
+                                    <p id="st-testenv-hint" class="st-hint">Browser and assistive technology combinations.
+                                        Prefilled with the browser of the audit.</p>
+                                    <textarea id="st-testenv" rows="3" class="field mt-1" x-model="st.testEnv"
+                                        aria-describedby="st-testenv-hint"></textarea>
+                                </div>
+                                <div>
+                                    <label for="st-tools" class="st-label">Tools used to evaluate accessibility</label>
+                                    <p id="st-tools-hint" class="st-hint">Prefilled with the tools of the audit.</p>
+                                    <textarea id="st-tools" rows="3" class="field mt-1" x-model="st.tools"
+                                        aria-describedby="st-tools-hint"></textarea>
+                                </div>
+                            </fieldset>
+
+                            <fieldset class="st-fs">
+                                <legend>Feedback and contact</legend>
+                                <div>
+                                    <label for="st-contact-form" class="st-label">Contact form URL</label>
+                                    <input id="st-contact-form" type="url" class="field mt-1" x-model="st.contactForm">
+                                </div>
+                                <div>
+                                    <label for="st-contact" class="st-label">Entity responsible for the online service and
+                                        contact details</label>
+                                    <input id="st-contact" type="text" class="field mt-1" x-model="st.contactDetails">
+                                </div>
+                            </fieldset>
+                        </form>
+
+                        <section class="flex min-w-0 flex-col lg:sticky lg:top-0 lg:self-start" aria-labelledby="st-preview-title">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <h3 id="st-preview-title" class="text-sm font-semibold">Preview (Markdown)</h3>
+                                <div class="flex gap-2">
+                                    <button type="button" class="btn-sm" data-label="Copy" :disabled="!stOut.ready"
+                                        @click="copyStatement($el)">Copy</button>
+                                    <button type="button" class="btn-sm" :disabled="!stOut.ready"
+                                        @click="downloadStatement()">Download .md</button>
+                                </div>
+                            </div>
+                            <pre class="code mt-2 max-h-[70vh] min-h-48 overflow-auto" tabindex="0"
+                                aria-labelledby="st-preview-title"
+                                x-text="stOut.ready ? stOut.md : 'The preview appears once nothing blocks the statement.'"></pre>
+                        </section>
+                    </div>
+                </div>
+            </div>
+        </dialog>
+
         <!-- Purge dialog -->
         <dialog x-ref="purge" class="dlg" aria-labelledby="purge-title" aria-describedby="purge-desc">
             <form method="dialog" class="p-5">
                 <h2 id="purge-title" class="text-lg font-semibold">Purge all stored data?</h2>
-                <p id="purge-desc" class="mt-2 text-sm text-ink-2">This deletes the memorized audit, the done states of
-                    every audit and the preferences (theme, prompt context) stored by this viewer in this browser. It
-                    cannot be undone.</p>
+                <p id="purge-desc" class="mt-2 text-sm text-ink-2">This deletes the memorized audit, the done states and
+                    site decisions of every audit, the accessibility statement forms and the preferences (theme, prompt
+                    context) stored by this viewer in this browser. It cannot be undone.</p>
                 <div class="mt-5 flex justify-end gap-2">
                     <button class="btn" value="cancel" autofocus>Cancel</button>
                     <button type="button" class="btn btn-danger-solid" @click="confirmPurge()">Delete
